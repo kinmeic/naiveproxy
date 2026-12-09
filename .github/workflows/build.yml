@@ -6,10 +6,19 @@ on:
   workflow_dispatch:
     inputs:
       android_only:
-        description: Build only the Android arm64 target
+        description: Build only Android targets
         type: boolean
         required: false
         default: false
+      android_abi:
+        description: Android ABI to build (manual Android-only runs)
+        type: choice
+        options: [all, arm64-v8a, armeabi-v7a]
+        default: all
+      android_source_tag:
+        description: Optional source tag for an Android-only rebuild (also sets the APK version)
+        type: string
+        required: false
       apk_version_name:
         description: Version name for the Android APK
         type: string
@@ -31,6 +40,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.android_only && inputs.android_source_tag && format('refs/tags/{0}', inputs.android_source_tag) || github.sha }}
       - name: Cache toolchains (Linux, OpenWrt, Android)
         uses: actions/cache@v4
         with:
@@ -199,14 +210,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            abi: arm64-v8a
+        abi: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.android_only && inputs.android_abi == 'armeabi-v7a' && '["armeabi-v7a"]' || github.event_name == 'workflow_dispatch' && inputs.android_only && inputs.android_abi == 'arm64-v8a' && '["arm64-v8a"]' || '["arm64-v8a", "armeabi-v7a"]') }}
     env:
-      EXTRA_FLAGS: 'target_cpu="${{ matrix.arch }}" target_os="android"'
-      BUNDLE: naiveproxy-plugin-${{ github.event.release.tag_name || inputs.apk_version_name || github.ref_name }}-${{ matrix.abi }}.apk
+      EXTRA_FLAGS: 'target_cpu="${{ matrix.abi == ''armeabi-v7a'' && ''arm'' || ''arm64'' }}" target_os="android"'
+      BUNDLE: naiveproxy-plugin-${{ github.event.release.tag_name || (inputs.android_only && inputs.android_source_tag) || inputs.apk_version_name || 'v0.0.0-1' }}-${{ matrix.abi }}.apk
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.android_only && inputs.android_source_tag && format('refs/tags/{0}', inputs.android_source_tag) || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -233,7 +244,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: src/out/sysroot-build/android/
-          key: sysroot-android-${{ matrix.arch }}-${{ hashFiles('CHROMIUM_VERSION') }}-v${{ env.CACHE_EPOCH }}
+          key: sysroot-android-${{ matrix.abi }}-${{ hashFiles('CHROMIUM_VERSION') }}-v${{ env.CACHE_EPOCH }}
       - id: ccache-timestamp
         run: echo "CCACHE_TIMESTAMP=$(date +%s)" >>$GITHUB_OUTPUT
       - name: Host tool ccache
@@ -246,8 +257,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-android-${{ matrix.arch }}-${{ hashFiles('CHROMIUM_VERSION') }}-${{ steps.ccache-timestamp.outputs.CCACHE_TIMESTAMP }}
-          restore-keys: ccache-android-${{ matrix.arch }}-${{ hashFiles('CHROMIUM_VERSION') }}-
+          key: ccache-android-${{ matrix.abi }}-${{ hashFiles('CHROMIUM_VERSION') }}-${{ steps.ccache-timestamp.outputs.CCACHE_TIMESTAMP }}
+          restore-keys: ccache-android-${{ matrix.abi }}-${{ hashFiles('CHROMIUM_VERSION') }}-
       - name: Install APT packages
         run: |
           sudo apt update
@@ -271,7 +282,7 @@ jobs:
         working-directory: apk
         env:
           APK_ABI: ${{ matrix.abi }}
-          APK_VERSION_NAME: ${{ github.event.release.tag_name || inputs.apk_version_name || 'v0.0.0-1' }}
+          APK_VERSION_NAME: ${{ github.event.release.tag_name || (inputs.android_only && inputs.android_source_tag) || inputs.apk_version_name || 'v0.0.0-1' }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -295,13 +306,14 @@ jobs:
           ./gradlew :app:assembleRelease
           apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$apk"
-          test -n "$(unzip -l "$apk" | awk -v abi="$APK_ABI" '$0 ~ "lib/" abi "/libnaive.so" { found=1 } END { print found }')"
+          test "$(basename "$apk")" = "$BUNDLE"
+          test "$(unzip -Z1 "$apk" | grep -E '^lib/[^/]+/libnaive\.so$')" = "lib/$APK_ABI/libnaive.so"
           android_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           test -n "$android_sdk"
           apksigner=$(find "$android_sdk/build-tools" \
             -type f -name apksigner -print | sort -V | tail -n 1)
           test -x "$apksigner"
-          "$apksigner" verify --verbose "$apk" > apk-verify.txt
+          "$apksigner" verify --verbose --print-certs "$apk" > apk-verify.txt
           cat apk-verify.txt
           openssl sha256 "$apk" >sha256sum.txt
           echo "SHA256SUM=$(cut -d' ' -f2 sha256sum.txt)" >>$GITHUB_ENV
@@ -315,7 +327,7 @@ jobs:
       - name: Upload naiveproxy assets
         if: ${{ github.event_name == 'release' }}
         working-directory: apk/app/build/outputs/apk/release
-        run: gh release upload "${GITHUB_REF##*/}" *.apk --clobber
+        run: gh release upload "${GITHUB_REF##*/}" "$BUNDLE" --clobber
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   win:
