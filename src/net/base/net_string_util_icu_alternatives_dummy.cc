@@ -8,8 +8,6 @@
 
 namespace net {
 
-const char* const kCharsetLatin1 = "";
-
 bool ConvertToUtf8(std::string_view text, const char* charset,
                    std::string* output) {
   return false;
