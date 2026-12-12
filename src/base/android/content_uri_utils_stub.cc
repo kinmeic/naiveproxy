@@ -15,8 +15,9 @@ std::optional<std::string> TranslateOpenFlagsToJavaMode(uint32_t) {
   return {};
 }
 
-base::android::ScopedJavaLocalRef<jobject> OpenContentUri(const FilePath&, uint32_t) {
-  return {};
+base::expected<base::android::ScopedJavaLocalRef<jobject>, File::Error>
+OpenContentUriWithExplicitMode(const FilePath&, std::string_view) {
+  return base::unexpected(File::FILE_ERROR_INVALID_OPERATION);
 }
 
 int ContentUriGetFd(const base::android::JavaRef<jobject>&) {
