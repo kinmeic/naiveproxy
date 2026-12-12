@@ -108,7 +108,11 @@ if [ ! -f gn/out/gn ]; then
   gn_version=$(grep "'gn_version':" DEPS | cut -d"'" -f4)
   mkdir -p gn/out
   curl -L "https://chrome-infra-packages.appspot.com/dl/gn/gn/$WITH_GN/+/$gn_version" -o gn.zip
-  unzip gn.zip -d gn/out
+  if [ "$host_os" = win ]; then
+    python -m zipfile -e gn.zip gn/out
+  else
+    unzip gn.zip -d gn/out
+  fi
   rm gn.zip
 fi
 

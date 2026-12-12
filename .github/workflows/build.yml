@@ -94,7 +94,7 @@ jobs:
       - run: |
           if [ ! -f ~/bin/ninja.exe ]; then
             curl -LO https://github.com/ninja-build/ninja/releases/download/v1.10.2/ninja-win.zip
-            unzip ninja-win.zip -d ~/bin
+            python -m zipfile -e ninja-win.zip ~/bin
           fi
   cache-toolchains-mac-x64:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.android_only }}
