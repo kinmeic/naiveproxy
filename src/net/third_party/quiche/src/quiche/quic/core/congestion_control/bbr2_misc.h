@@ -224,6 +224,9 @@ struct QUICHE_EXPORT Bbr2Params {
   // Can be disabled by connection option 'B2RC'.
   bool enable_reno_coexistence = true;
 
+  // Can be disabled by connection option 'B3NP' in BBRv3.
+  bool enable_precautionary_probing = true;
+
   // For experimentation to improve fast convergence upon loss.
   enum QuicBandwidthLoMode : uint8_t {
     DEFAULT = 0,
@@ -368,7 +371,8 @@ class QUICHE_EXPORT Bbr2NetworkModel {
  public:
   Bbr2NetworkModel(const Bbr2Params* params, QuicTime::Delta initial_rtt,
                    QuicTime initial_rtt_timestamp,
-                   const BandwidthSampler* old_sampler);
+                   const BandwidthSampler* old_sampler,
+                   const QuicUnackedPacketMap* unacked_packets = nullptr);
 
   void OnPacketSent(QuicTime sent_time, QuicByteCount bytes_in_flight,
                     QuicPacketNumber packet_number, QuicByteCount bytes,

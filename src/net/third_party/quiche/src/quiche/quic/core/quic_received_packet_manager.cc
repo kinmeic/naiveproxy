@@ -5,6 +5,7 @@
 #include "quiche/quic/core/quic_received_packet_manager.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -36,6 +37,21 @@ const size_t kMaxPacketsAfterNewMissing = 4;
 
 // One eighth RTT delay when doing ack decimation.
 const float kShortAckDecimationDelay = 0.125;
+
+// Maximum receive timestamp relative to the basis that is guaranteed to stay
+// within the draft-ietf-quic-receive-ts-04 Section 6.1 limit (2^62 - 1 us)
+// even after rounding up to the coarsest allowed exponent (2^20 us).
+// Equal to 2^62 - 2^20 us (~146,000 years).
+constexpr QuicTime::Delta kMaxOutgoingReceiveTimestamp =
+    QuicTime::Delta::FromMicroseconds(
+        kMaxIetfVarInt - ((uint64_t{1} << kMaxReceiveTimestampsExponent) - 1));
+
+// QuicReceivedPacketManager uses the first receive timestamp it records as a
+// basis for all future timestamps, discarding all timestamps below the basis.
+// To accommodate for potential reordering of initial packets, shift the
+// timestamp basis by a small fixed duration listed below.
+constexpr QuicTime::Delta kInitialReceiveTimestampOffset =
+    QuicTime::Delta::FromSeconds(1);
 }  // namespace
 
 QuicReceivedPacketManager::QuicReceivedPacketManager()
@@ -45,7 +61,7 @@ QuicReceivedPacketManager::QuicReceivedPacketManager(QuicConnectionStats* stats)
     : ack_frame_updated_(false),
       max_ack_ranges_(0),
       time_largest_observed_(QuicTime::Zero()),
-      save_timestamps_(false),
+      max_timestamps_(0),
       stats_(stats),
       num_retransmittable_packets_received_since_last_ack_sent_(0),
       min_received_before_ack_decimation_(kMinReceivedBeforeAckDecimation),
@@ -110,33 +126,7 @@ void QuicReceivedPacketManager::RecordPacketReceived(
   }
   ack_frame_.packets.Add(packet_number);
   MaybeTrimAckRanges();
-
-  if (save_timestamps_) {
-    if (!receive_timestamp_basis_.IsInitialized()) {
-      QUIC_BUG(missing_receive_timestamp_basis)
-          << "`save_timestamps_` is set to true, but "
-             "`receive_timestamp_basis_` is not set";
-    }
-
-    std::optional<QuicReceiveTime> receive_time =
-        QuicReceiveTime::FromLocalTime(receipt_time, receive_timestamp_basis_);
-    if (!receive_time.has_value()) {
-      QUIC_DLOG(WARNING) << "Receive time earlier than timestamp basis: "
-                         << receipt_time.ToDebuggingValue() << " < "
-                         << receive_timestamp_basis_.ToDebuggingValue();
-    } else if (!ack_frame_.received_packet_times.empty() &&
-               ack_frame_.received_packet_times.back().second > *receive_time) {
-      // The QUIC framer can only serialize timestamps if they are provided in
-      // the receive time order.
-      QUIC_LOG(WARNING)
-          << "Receive time went backwards from: "
-          << ack_frame_.received_packet_times.back().second.ToDebuggingValue()
-          << " to " << receive_time->ToDebuggingValue();
-    } else {
-      ack_frame_.received_packet_times.push_back(
-          std::make_pair(packet_number, *receive_time));
-    }
-  }
+  MaybeRecordReceiveTimestamp(packet_number, receipt_time);
 
   if (ecn == ECN_CE && !last_packet_was_ce_marked_) {
     changed_to_ce_marked_ = true;
@@ -175,6 +165,59 @@ void QuicReceivedPacketManager::MaybeTrimAckRanges() {
          ack_frame_.packets.NumIntervals() > max_ack_ranges_) {
     ack_frame_.packets.RemoveSmallestInterval();
   }
+}
+
+void QuicReceivedPacketManager::MaybeRecordReceiveTimestamp(
+    QuicPacketNumber packet_number, QuicTime receipt_time) {
+  if (!save_timestamps()) {
+    return;
+  }
+  if (receipt_time <= QuicTime::Zero() ||
+      receipt_time == QuicTime::Infinite()) {
+    QUIC_DLOG(WARNING) << "Invalid receive timestamp: "
+                       << receipt_time.ToDebuggingValue();
+    return;
+  }
+  if (!receive_timestamp_basis_.has_value()) {
+    receive_timestamp_basis_ = std::max(
+        QuicTime::Zero(), receipt_time - kInitialReceiveTimestampOffset);
+  }
+
+  std::optional<QuicReceiveTime> receive_time =
+      QuicReceiveTime::FromLocalTime(receipt_time, *receive_timestamp_basis_);
+  if (!receive_time.has_value()) {
+    QUIC_DLOG(WARNING) << "Receive time earlier than timestamp basis: "
+                       << receipt_time.ToDebuggingValue() << " < "
+                       << receive_timestamp_basis_->ToDebuggingValue();
+    return;
+  }
+  if (receive_time->raw_value() > kMaxOutgoingReceiveTimestamp) {
+    QUIC_DLOG(WARNING) << "Receive time exceeds maximum representable delta: "
+                       << receive_time->ToDebuggingValue() << " > "
+                       << kMaxOutgoingReceiveTimestamp.ToMicroseconds();
+    return;
+  }
+  if (!ack_frame_.received_packet_times.empty() &&
+      ack_frame_.received_packet_times.back().second > *receive_time) {
+    // The QUIC framer can only serialize timestamps if they are provided in
+    // the receive time order.
+    QUIC_DLOG(WARNING)
+        << "Receive time went backwards from: "
+        << ack_frame_.received_packet_times.back().second.ToDebuggingValue()
+        << " to " << receive_time->ToDebuggingValue();
+    return;
+  }
+
+  if (ack_frame_.received_packet_times.size() >= max_timestamps_) {
+    // Drop the oldest timestamp to keep at most `max_timestamps_` most
+    // recent entries, as recommended in the draft.
+    // Because the limit for `max_timestamps_` is fairly small, erasing from
+    // the front is fast despite `received_packet_times` being a vector.
+    ack_frame_.received_packet_times.erase(
+        ack_frame_.received_packet_times.begin());
+  }
+  ack_frame_.received_packet_times.push_back(
+      std::make_pair(packet_number, *receive_time));
 }
 
 bool QuicReceivedPacketManager::IsMissing(QuicPacketNumber packet_number) {
@@ -481,6 +524,16 @@ void QuicReceivedPacketManager::OnAckFrequencyFrame(
   ack_frequency_ = frame.ack_eliciting_threshold + 1;
   local_max_ack_delay_ = frame.requested_max_ack_delay;
   reordering_threshold_ = frame.reordering_threshold;
+}
+
+void QuicReceivedPacketManager::SaveReceiveTimestamps(size_t max_timestamps) {
+  max_timestamps_ = max_timestamps;
+  if (ack_frame_.received_packet_times.size() > max_timestamps_) {
+    ack_frame_.received_packet_times.erase(
+        ack_frame_.received_packet_times.begin(),
+        ack_frame_.received_packet_times.begin() +
+            (ack_frame_.received_packet_times.size() - max_timestamps_));
+  }
 }
 
 }  // namespace quic

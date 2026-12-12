@@ -66,6 +66,17 @@ absl::Status MoqtSubscribeRequestStream::OnControlMessage(
     return absl::InvalidArgumentError(
         "Multiple SUBSCRIBE_OK on the same stream");
   }
+  if (message.properties.IsMalformed()) {
+    add_callback_ = nullptr;
+    // Save everything before Reset() destroys track_.
+    SubscribeVisitor* visitor = track_->visitor();
+    FullTrackName track_name = track_->full_track_name();
+    Reset(kResetCodeMalformedTrack);
+    if (visitor != nullptr) {
+      visitor->OnMalformedTrack(track_name);
+    }
+    return absl::OkStatus();
+  }
   absl::Status mandatory_property_status =
       message.properties.CheckForUnknownMandatoryProperty();
   if (!mandatory_property_status.ok()) {
@@ -175,6 +186,14 @@ absl::Status MoqtSubscribeRequestStream::OnControlMessage(
   return absl::OkStatus();
 }
 
+absl::Status MoqtSubscribeRequestStream::OnControlMessage(
+    const MoqtPublishStateNotify& message) {
+  if (track_ == nullptr) {
+    return absl::OkStatus();
+  }
+  return track_->Update(message.parameters);
+}
+
 void MoqtSubscribeRequestStream::Detach() {
   if (remove_callback_ != nullptr) {
     LiveSubscriber::RemoveCallback remove_callback =
@@ -261,7 +280,7 @@ absl::Status MoqtSubscribeResponseStream::OnControlMessage(
     return SendRequestError(RequestErrorCode::kInternalError, std::nullopt,
                             "no subscription");
   }
-  if (!subscription_->established() || IncomingUpdatesQueued()) {
+  if (!subscription_->largest_object_known() || IncomingUpdatesQueued()) {
     // There are requests waiting in the queue. Buffer this one.
     QueueIncomingUpdate(message.parameters);
     return absl::OkStatus();

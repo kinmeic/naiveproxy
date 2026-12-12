@@ -160,37 +160,158 @@ bool ParseAuthToken(absl::string_view field, std::vector<AuthToken>& out) {
   return true;
 }
 
-absl::Status ParseSubscriptionFilter(absl::string_view field,
-                                     std::optional<SubscriptionFilter>& out) {
-  quic::QuicDataReader reader(field);
-  uint64_t value;
-  if (!reader.ReadMoqVarInt(&value)) {
-    return KeyValueFormatError("Unable to read subscription filter type");
+absl::Status ParseLocationFilter(quic::QuicDataReader& reader,
+                                 std::optional<LocationFilter>& out) {
+  if (out.has_value()) {
+    return absl::InvalidArgumentError("Duplicate Message Parameter");
   }
-  uint64_t group, object;
-  switch (static_cast<MoqtFilterType>(value)) {
-    case MoqtFilterType::kLargestObject:
-    case MoqtFilterType::kNextGroupStart:
-      out.emplace(static_cast<MoqtFilterType>(value));
+  uint64_t type;
+  if (!reader.ReadMoqVarInt(&type)) {
+    return absl::InvalidArgumentError("Unable to read location filter type");
+  }
+  uint64_t group, object, end_group, end_object;
+  switch (static_cast<MoqtLocationFilterType>(type)) {
+    case MoqtLocationFilterType::kNoFilter:
+      out = LocationFilter::NoLocationFilter();
       break;
-    case MoqtFilterType::kAbsoluteStart:
+    case MoqtLocationFilterType::kNextObject:
+      out = LocationFilter::NextObjectFilter();
+      break;
+    case MoqtLocationFilterType::kRelativeStart:
+      if (!reader.ReadMoqVarInt(&group)) {
+        return absl::InvalidArgumentError("Invalid RelativeStart filter");
+      }
+      out = LocationFilter::RelativeStartFilter(group);
+      break;
+    case MoqtLocationFilterType::kAbsoluteStart:
       if (!reader.ReadMoqVarInt(&group) || !reader.ReadMoqVarInt(&object)) {
-        return KeyValueFormatError("Invalid AbsoluteStart filter");
+        return absl::InvalidArgumentError("Invalid AbsoluteStart filter");
       }
-      out.emplace(Location(group, object));
+      out = LocationFilter::AbsoluteStartFilter(Location(group, object));
       break;
-    case MoqtFilterType::kAbsoluteRange:
+    case MoqtLocationFilterType::kAbsoluteStartGroupEnd:
       if (!reader.ReadMoqVarInt(&group) || !reader.ReadMoqVarInt(&object) ||
-          !reader.ReadMoqVarInt(&value)) {
-        return KeyValueFormatError("Invalid AbsoluteRange filter");
+          !reader.ReadMoqVarInt(&end_group)) {
+        return absl::InvalidArgumentError(
+            "Invalid AbsoluteStartGroupEnd filter");
       }
-      QUICHE_RETURN_IF_ERROR(SafeIncrementByWithStatus(value, group));
-      out.emplace(Location(group, object), value);
+      QUICHE_RETURN_IF_ERROR(SafeIncrementByWithStatus(end_group, group));
+      out = LocationFilter::AbsoluteStartGroupEndFilter(Location(group, object),
+                                                        end_group);
+      break;
+    case MoqtLocationFilterType::kAbsoluteRange:
+      if (!reader.ReadMoqVarInt(&group) || !reader.ReadMoqVarInt(&object) ||
+          !reader.ReadMoqVarInt(&end_group) ||
+          !reader.ReadMoqVarInt(&end_object)) {
+        return absl::InvalidArgumentError("Invalid AbsoluteRange filter");
+      }
+      QUICHE_RETURN_IF_ERROR(SafeIncrementByWithStatus(end_group, group));
+      if (Location(end_group, end_object) < Location(group, object)) {
+        return absl::InvalidArgumentError(
+            "End object comes before start object");
+      }
+      out = LocationFilter::AbsoluteRangeFilter(
+          Location(group, object), Location(end_group, end_object));
       break;
     default:  // invalid filter type
       return absl::InvalidArgumentError("Invalid filter type");
   }
   return absl::OkStatus();
+}
+
+absl::Status ParseTimeDeltaParameter(quic::QuicDataReader& reader,
+                                     std::optional<quic::QuicTimeDelta>& out,
+                                     bool zero_is_infinite = true) {
+  if (out.has_value()) {
+    return absl::InvalidArgumentError("Duplicate Message Parameter");
+  }
+  uint64_t value64;
+  if (!reader.ReadMoqVarInt(&value64)) {
+    return absl::InvalidArgumentError("Parameter parsing error");
+  }
+  if (value64 == 0 && zero_is_infinite) {
+    out = quic::QuicTimeDelta::Infinite();
+    return absl::OkStatus();
+  }
+  out = quic::QuicTimeDelta::TryFromMilliseconds(value64).value_or(
+      quic::QuicTimeDelta::Infinite());
+  return absl::OkStatus();
+}
+
+absl::Status ParseSubscriberPriority(quic::QuicDataReader& reader,
+                                     std::optional<MoqtPriority>& out) {
+  if (out.has_value()) {
+    return absl::InvalidArgumentError("Duplicate Message Parameter");
+  }
+  uint8_t value8;
+  if (!reader.ReadUInt8(&value8)) {
+    return absl::InvalidArgumentError("Parameter parsing error");
+  }
+  out = static_cast<MoqtPriority>(value8);
+  return absl::OkStatus();
+}
+
+absl::Status ParseGroupOrder(quic::QuicDataReader& reader,
+                             std::optional<MoqtGroupOrder>& out) {
+  if (out.has_value()) {
+    return absl::InvalidArgumentError("Duplicate Message Parameter");
+  }
+  uint8_t value8;
+  if (!reader.ReadUInt8(&value8)) {
+    return absl::InvalidArgumentError("Parameter parsing error");
+  }
+  if (value8 > kMaxMoqtGroupOrder || value8 < kMinMoqtGroupOrder) {
+    return absl::InvalidArgumentError("GROUP_ORDER is outside the valid range");
+  }
+  out = static_cast<MoqtGroupOrder>(value8);
+  return absl::OkStatus();
+}
+
+absl::Status ParseFillParameters(quic::QuicDataReader& outer_reader,
+                                 std::optional<FillParameters>& out) {
+  if (out.has_value()) {
+    return absl::InvalidArgumentError("Duplicate Message Parameter");
+  }
+  absl::string_view value_str;
+  if (!outer_reader.ReadStringPieceMoqVarInt(&value_str)) {
+    return absl::InvalidArgumentError("Parameter parsing error");
+  }
+  quic::QuicDataReader reader(value_str);
+  uint64_t num_params;
+  if (!reader.ReadMoqVarInt(&num_params)) {
+    return absl::InvalidArgumentError(
+        "Unable to parse key-value pair list element count");
+  }
+  out.emplace();
+  uint64_t type = 0;
+  for (uint64_t i = 0; i < num_params; ++i) {
+    uint64_t type_diff;
+    if (!reader.ReadMoqVarInt(&type_diff)) {
+      return absl::InvalidArgumentError("Unable to parse the parameter type");
+    }
+    QUICHE_RETURN_IF_ERROR(SafeIncrementByWithStatus(type, type_diff));
+    switch (static_cast<MessageParameter>(type)) {
+      case MessageParameter::kFillTimeout:
+        QUICHE_RETURN_IF_ERROR(ParseTimeDeltaParameter(
+            reader, out->fill_timeout, /*zero_is_infinite=*/false));
+        break;
+      case MessageParameter::kSubscriberPriority:
+        QUICHE_RETURN_IF_ERROR(
+            ParseSubscriberPriority(reader, out->subscriber_priority));
+        break;
+      case MessageParameter::kLocationFilter:
+        QUICHE_RETURN_IF_ERROR(
+            ParseLocationFilter(reader, out->location_filter));
+        break;
+      case MessageParameter::kGroupOrder:
+        QUICHE_RETURN_IF_ERROR(ParseGroupOrder(reader, out->group_order));
+        break;
+      default:
+        return absl::InvalidArgumentError(
+            "Invalid parameter in FILL_PARAMETERS");
+    }
+  }
+  return CheckForTrailingData(reader);
 }
 
 absl::Status ReadTrackNamespace(quic::QuicDataReader& reader,
@@ -256,19 +377,8 @@ absl::StatusOr<MessageParameters> ParseMessageParameters(
     QUICHE_RETURN_IF_ERROR(SafeIncrementByWithStatus(type, type_diff));
     switch (static_cast<MessageParameter>(type)) {
       case MessageParameter::kObjectDeliveryTimeout:
-        if (params.object_delivery_timeout.has_value()) {
-          return absl::InvalidArgumentError("Duplicate Message Parameter");
-        }
-        if (!reader.ReadMoqVarInt(&value64)) {
-          return absl::InvalidArgumentError("Parameter parsing error");
-        }
-        if (value64 == 0) {
-          params.object_delivery_timeout = quic::QuicTimeDelta::Infinite();
-          break;
-        }
-        params.object_delivery_timeout =
-            quic::QuicTimeDelta::TryFromMilliseconds(value64).value_or(
-                quic::QuicTimeDelta::Infinite());
+        QUICHE_RETURN_IF_ERROR(
+            ParseTimeDeltaParameter(reader, params.object_delivery_timeout));
         break;
       case MessageParameter::kAuthorizationToken:
         if (!reader.ReadStringPieceMoqVarInt(&value_str)) {
@@ -279,45 +389,17 @@ absl::StatusOr<MessageParameters> ParseMessageParameters(
         }
         break;
       case MessageParameter::kRendezvousTimeout:
-        if (params.rendezvous_timeout.has_value()) {
-          return absl::InvalidArgumentError("Duplicate Message Parameter");
-        }
-        if (!reader.ReadMoqVarInt(&value64)) {
-          return absl::InvalidArgumentError("Parameter parsing error");
-        }
+        QUICHE_RETURN_IF_ERROR(ParseTimeDeltaParameter(
+            reader, params.rendezvous_timeout, /*zero_is_infinite=*/false));
         params.rendezvous_timeout =
-            std::min(kMaxRendezvousTimeout,
-                     quic::QuicTimeDelta::TryFromMilliseconds(value64).value_or(
-                         quic::QuicTimeDelta::Infinite()));
+            std::min(kMaxRendezvousTimeout, *params.rendezvous_timeout);
         break;
       case MessageParameter::kSubgroupDeliveryTimeout:
-        if (params.subgroup_delivery_timeout.has_value()) {
-          return absl::InvalidArgumentError("Duplicate Message Parameter");
-        }
-        if (!reader.ReadMoqVarInt(&value64)) {
-          return absl::InvalidArgumentError("Parameter parsing error");
-        }
-        if (value64 == 0) {
-          params.subgroup_delivery_timeout = quic::QuicTimeDelta::Infinite();
-          break;
-        }
-        params.subgroup_delivery_timeout =
-            quic::QuicTimeDelta::TryFromMilliseconds(value64).value_or(
-                quic::QuicTimeDelta::Infinite());
+        QUICHE_RETURN_IF_ERROR(
+            ParseTimeDeltaParameter(reader, params.subgroup_delivery_timeout));
         break;
       case MessageParameter::kExpires:
-        if (params.expires.has_value()) {
-          return absl::InvalidArgumentError("Duplicate Message Parameter");
-        }
-        if (!reader.ReadMoqVarInt(&value64)) {
-          return absl::InvalidArgumentError("Parameter parsing error");
-        }
-        params.expires =
-            quic::QuicTimeDelta::TryFromMilliseconds(value64).value_or(
-                quic::QuicTimeDelta::Infinite());
-        if (params.expires->IsZero()) {
-          params.expires = quic::QuicTimeDelta::Infinite();
-        }
+        QUICHE_RETURN_IF_ERROR(ParseTimeDeltaParameter(reader, params.expires));
         break;
       case MessageParameter::kLargestObject: {
         uint64_t group, object;
@@ -331,15 +413,8 @@ absl::StatusOr<MessageParameters> ParseMessageParameters(
         break;
       }
       case MessageParameter::kFillTimeout:
-        if (params.fill_timeout.has_value()) {
-          return absl::InvalidArgumentError("Duplicate Message Parameter");
-        }
-        if (!reader.ReadMoqVarInt(&value64)) {
-          return absl::InvalidArgumentError("Parameter parsing error");
-        }
-        params.fill_timeout =
-            quic::QuicTimeDelta::TryFromMilliseconds(value64).value_or(
-                quic::QuicTimeDelta::Infinite());
+        QUICHE_RETURN_IF_ERROR(ParseTimeDeltaParameter(
+            reader, params.fill_timeout, /*zero_is_infinite=*/false));
         break;
       case MessageParameter::kForward:
         if (params.forward_has_value()) {
@@ -354,36 +429,19 @@ absl::StatusOr<MessageParameters> ParseMessageParameters(
         params.set_forward(value8 != 0);
         break;
       case MessageParameter::kSubscriberPriority:
-        if (params.subscriber_priority.has_value()) {
-          return absl::InvalidArgumentError("Duplicate Message Parameter");
-        }
-        if (!reader.ReadUInt8(&value8)) {
-          return absl::InvalidArgumentError("Parameter parsing error");
-        }
-        params.subscriber_priority = static_cast<MoqtPriority>(value8);
-        break;
-      case MessageParameter::kSubscriptionFilter:
-        if (params.subscription_filter.has_value()) {
-          return absl::InvalidArgumentError("Duplicate Message Parameter");
-        }
-        if (!reader.ReadStringPieceMoqVarInt(&value_str)) {
-          return absl::InvalidArgumentError("Parameter parsing error");
-        }
         QUICHE_RETURN_IF_ERROR(
-            ParseSubscriptionFilter(value_str, params.subscription_filter));
+            ParseSubscriberPriority(reader, params.subscriber_priority));
+        break;
+      case MessageParameter::kLocationFilter:
+        QUICHE_RETURN_IF_ERROR(
+            ParseLocationFilter(reader, params.location_filter));
         break;
       case MessageParameter::kGroupOrder:
-        if (params.group_order.has_value()) {
-          return absl::InvalidArgumentError("Duplicate Message Parameter");
-        }
-        if (!reader.ReadUInt8(&value8)) {
-          return absl::InvalidArgumentError("Parameter parsing error");
-        }
-        if (value8 > kMaxMoqtGroupOrder || value8 < kMinMoqtGroupOrder) {
-          return absl::InvalidArgumentError(
-              "GROUP_ORDER is outside the valid range");
-        }
-        params.group_order = static_cast<MoqtGroupOrder>(value8);
+        QUICHE_RETURN_IF_ERROR(ParseGroupOrder(reader, params.group_order));
+        break;
+      case MessageParameter::kFillParameters:
+        QUICHE_RETURN_IF_ERROR(
+            ParseFillParameters(reader, params.fill_parameters));
         break;
       case MessageParameter::kNewGroupRequest:
         if (params.new_group_request.has_value()) {
@@ -442,7 +500,7 @@ absl::Status ParseKeyValuePairList(quic::QuicDataReader& reader,
         return absl::InvalidArgumentError(
             "Unable to read the string value in a key-value pair");
       }
-      list.insert(type, bytes);
+      list.insert({type, bytes});
       continue;
     }
     uint64_t value;
@@ -450,7 +508,32 @@ absl::Status ParseKeyValuePairList(quic::QuicDataReader& reader,
       return absl::InvalidArgumentError(
           "Unable to read the integer value in a key-value pair");
     }
-    list.insert(type, value);
+    list.insert({type, value});
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ParseProperties(quic::QuicDataReader& reader,
+                             MoqtProperties& properties) {
+  properties.clear();
+  QUICHE_RETURN_IF_ERROR(ParseKeyValuePairList(
+      reader, static_cast<KeyValuePairList&>(properties)));
+  const KeyValuePairList::ValueVector value_vector =
+      properties.Get(static_cast<uint64_t>(PropertyType::kImmutableProperties));
+  if (value_vector.empty()) {
+    return absl::OkStatus();
+  }
+  if (value_vector.size() > 1) {  // Malformed.
+    properties.AddImmutablePropertyList(std::nullopt);
+    return absl::OkStatus();
+  }
+  quic::QuicDataReader immutable_reader(
+      std::get<absl::string_view>(value_vector[0]));
+  KeyValuePairList immutable;
+  if (!ParseKeyValuePairList(immutable_reader, immutable).ok()) {
+    properties.AddImmutablePropertyList(std::nullopt);
+  } else {
+    properties.AddImmutablePropertyList(std::move(immutable));
   }
   return absl::OkStatus();
 }
@@ -731,8 +814,7 @@ absl::StatusOr<MoqtSubscribeOk> MoqtControlMessageParser::ProcessSubscribeOk(
     return absl::InvalidArgumentError(
         "Invalid SUBSCRIBE_OK message parameters");
   }
-  QUICHE_RETURN_IF_ERROR(
-      ParseKeyValuePairList(reader, subscribe_ok.properties));
+  QUICHE_RETURN_IF_ERROR(ParseProperties(reader, subscribe_ok.properties));
   if (!subscribe_ok.properties.Validate()) {
     return absl::InvalidArgumentError("Invalid SUBSCRIBE_OK track properties");
   }
@@ -858,7 +940,7 @@ absl::StatusOr<MoqtRequestOk> MoqtControlMessageParser::ProcessRequestOk(
   MoqtRequestOk request_ok;
   QUICHE_ASSIGN_OR_RETURN(request_ok.parameters,
                           ParseMessageParameters(reader));
-  QUICHE_RETURN_IF_ERROR(ParseKeyValuePairList(reader, request_ok.properties));
+  QUICHE_RETURN_IF_ERROR(ParseProperties(reader, request_ok.properties));
   if (!request_ok.properties.Validate()) {
     return absl::InvalidArgumentError("Invalid REQUEST_OK track properties");
   }
@@ -1043,7 +1125,7 @@ absl::StatusOr<MoqtFetchOk> MoqtControlMessageParser::ProcessFetchOk(
                                   MoqtMessageType::kFetchOk)) {
     return absl::InvalidArgumentError("Invalid FETCH_OK message parameters");
   }
-  QUICHE_RETURN_IF_ERROR(ParseKeyValuePairList(reader, fetch_ok.properties));
+  QUICHE_RETURN_IF_ERROR(ParseProperties(reader, fetch_ok.properties));
   if (!fetch_ok.properties.Validate()) {
     return absl::InvalidArgumentError("Invalid FETCH_OK track properties");
   }
@@ -1068,7 +1150,7 @@ absl::StatusOr<MoqtPublish> MoqtControlMessageParser::ProcessPublish(
                                   MoqtMessageType::kPublish)) {
     return absl::InvalidArgumentError("Invalid PUBLISH message parameters");
   }
-  QUICHE_RETURN_IF_ERROR(ParseKeyValuePairList(reader, publish.properties));
+  QUICHE_RETURN_IF_ERROR(ParseProperties(reader, publish.properties));
   if (!publish.properties.Validate()) {
     return absl::InvalidArgumentError("Invalid PUBLISH track properties");
   }
@@ -1192,7 +1274,12 @@ absl::StatusOr<absl::string_view> ParseDatagram(absl::string_view data,
       // This is a session error.
       return absl::InvalidArgumentError("Failed to parse datagram");
     }
-    object_metadata.properties = std::string(properties);
+    quic::QuicDataReader properties_reader(properties);
+    QUICHE_RETURN_IF_ERROR(
+        ParseProperties(properties_reader, object_metadata.properties));
+    if (!object_metadata.properties.Validate()) {
+      return absl::InvalidArgumentError("Invalid object properties");
+    }
   }
   if (datagram_type->has_status()) {
     object_metadata.payload_length = 0;
@@ -1309,7 +1396,7 @@ MoqtDataParser::NextInput MoqtDataParser::AdvanceParserState() {
         if (fetch_serialization_.has_properties()) {
           return kPropertiesSize;
         }
-        metadata_.properties = "";
+        metadata_.properties.clear();
         return kObjectPayloadLength;
       case kPropertiesBody:
         return kObjectPayloadLength;
@@ -1543,6 +1630,7 @@ void MoqtDataParser::ParseNextItemFromStream() {
       std::optional<uint64_t> value_read = ReadMoqVarIntNoFin();
       if (value_read.has_value()) {
         metadata_.properties.clear();
+        buffered_message_.clear();
         payload_length_remaining_ = *value_read;
         next_input_ =
             (value_read == 0) ? kObjectPayloadLength : kPropertiesBody;
@@ -1638,12 +1726,10 @@ void MoqtDataParser::ParseNextItemFromStream() {
             // stream is reset, probably because OnObjectMessage() caused
             // something to happen to the stream or the session.
             no_more_data_ = true;
-            if (!done) {
-              ParseError("FIN received at an unexpected point in the stream");
-            }
+            return;
           }
         } else {
-          absl::StrAppend(&metadata_.properties,
+          absl::StrAppend(&buffered_message_,
                           peek_result.peeked_data.substr(0, chunk_size));
           if (stream_.SkipBytes(chunk_size)) {
             ParseError("FIN received at an unexpected point in the stream");
@@ -1651,6 +1737,13 @@ void MoqtDataParser::ParseNextItemFromStream() {
             return;
           }
           if (done) {
+            quic::QuicDataReader reader(buffered_message_);
+            absl::Status status = ParseProperties(reader, metadata_.properties);
+            buffered_message_.clear();
+            if (!status.ok() || !metadata_.properties.Validate()) {
+              ParseError("Failed to parse object properties");
+              return;
+            }
             next_input_ = AdvanceParserState();
           }
         }
@@ -1710,7 +1803,7 @@ bool MoqtDataParser::CheckForFinWithoutData() {
         .group_id = metadata_.group_id,
         .object_id = *last_object_id_ + 1,
         .publisher_priority = metadata_.publisher_priority,
-        .properties = "",
+        .properties = ObjectProperties(),
         .object_status = MoqtObjectStatus::kEndOfGroup,
         .subgroup_id = metadata_.subgroup_id,
         .first_object_in_subgroup = false,

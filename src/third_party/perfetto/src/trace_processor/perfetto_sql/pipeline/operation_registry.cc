@@ -27,20 +27,23 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/projection.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
 
 namespace perfetto::trace_processor::pipeline {
 
 namespace {
 
-const OperationRegistration* const kOperations[] = {
+constexpr const OperationRegistration* kOperations[] = {
     &Scan::kRegistration,
     &TreeAccumulate::kRegistration,
+    &TreeKeyPaths::kRegistration,
     &IntervalIntersect::kRegistration,
     &IntervalFlatten::kRegistration,
     &IntervalFillGaps::kRegistration,
@@ -51,6 +54,7 @@ const OperationRegistration* const kOperations[] = {
     &Where::kRegistration,
     &GraphTree::kRegistration,
     &Limit::kRegistration,
+    &Join::kRegistration,
     &projection::kSelect,
     &projection::kExtend,
     &projection::kDrop,

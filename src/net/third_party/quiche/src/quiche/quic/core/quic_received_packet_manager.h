@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "quiche/quic/core/frames/quic_ack_frequency_frame.h"
 #include "quiche/quic/core/quic_config.h"
@@ -113,13 +114,8 @@ class QUICHE_EXPORT QuicReceivedPacketManager {
     max_ack_ranges_ = max_ack_ranges;
   }
 
-  void set_save_timestamps(bool save_timestamps) {
-    save_timestamps_ = save_timestamps;
-  }
-
-  void set_receive_timestamp_basis(QuicTime receive_timestamp_basis) {
-    receive_timestamp_basis_ = receive_timestamp_basis;
-  }
+  void SaveReceiveTimestamps(size_t max_timestamps);
+  bool save_timestamps() const { return max_timestamps_ > 0; }
 
   size_t min_received_before_ack_decimation() const {
     return min_received_before_ack_decimation_;
@@ -160,6 +156,8 @@ class QUICHE_EXPORT QuicReceivedPacketManager {
   }
 
   void MaybeTrimAckRanges();
+  void MaybeRecordReceiveTimestamp(QuicPacketNumber packet_number,
+                                   QuicTime receipt_time);
 
   // Least packet number of the the packet sent by the peer for which it
   // hasn't received an ack.
@@ -180,8 +178,9 @@ class QUICHE_EXPORT QuicReceivedPacketManager {
   // Needed for calculating ack_delay_time.
   QuicTime time_largest_observed_;
 
-  // If true, save timestamps in the ack_frame_.
-  bool save_timestamps_;
+  // Maximum number of receive timestamps to save in ack_frame_. 0 means
+  // timestamps are not saved.
+  size_t max_timestamps_;
 
   // Least packet number received from peer.
   QuicPacketNumber least_received_packet_number_;
@@ -238,8 +237,11 @@ class QUICHE_EXPORT QuicReceivedPacketManager {
   // The expected sequence number of the next received AckFrequencyFrame.
   uint64_t next_ack_frequency_frame_sequence_number_ = 0;
 
-  // The minimum time that can be recorded in a receive timestamp.
-  QuicTime receive_timestamp_basis_ = QuicTime::Zero();
+  // The minimum time that can be recorded in a receive timestamp. Lazily
+  // initialized from the first recorded packet's receipt time minus one second
+  // (clamped at QuicTime::Zero()) to allow for reordering at the start of the
+  // connection.
+  std::optional<QuicTime> receive_timestamp_basis_;
 };
 
 }  // namespace quic

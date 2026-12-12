@@ -77,6 +77,21 @@ namespace perfetto::trace_processor::stats {
       "different vsync ids, and that match an android.display.video frame "    \
       "pts_us. Such frames get no frame_timeline_vsync_id, as the composite "  \
       "that produced them is ambiguous."),                                     \
+  F(android_track_event_process_unknown,  kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
+      "An Android framework event or state dump referenced a pid with no "     \
+      "live process in trace processor (never seen, or already ended), so it " \
+      "was ignored. This can happen when a process start races with the "      \
+      "trace-start dump (DUMP_REASON_START). Counted at most once per pid "    \
+      "per importer; see trace_import_logs for the source, pid, process_name " \
+      "and start_seq_id."),                                                    \
+  F(android_process_state_invalid_start_ts,                                    \
+                                          kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
+      "system_server reported an invalid Android process-state or freezer "    \
+      "start time (negative CLOCK_BOOTTIME or later than the event or "        \
+      "snapshot reporting it), so it was ignored. Only the earliest state "    \
+      "change or died event per process reads prev_proc_state_start_ns. See "  \
+      "trace_import_logs for the reason, source, field, pid, upid, event_ts, " \
+      "start_ns and (for after_event) start_ts."),                           \
   F(deobfuscate_location_parse_error,     kSingle,  kError,    kAnalysis, Scope::kGlobal,          ""), \
   F(energy_breakdown_missing_values,      kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(energy_descriptor_invalid,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
@@ -350,8 +365,7 @@ namespace perfetto::trace_processor::stats {
   F(traced_buf_compactions,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
     "Number of compactions of a TraceBufferV2, or of TraceBufferV3's "         \
     "staging buffer. A compaction moves unread chunks to the start of the "    \
-    "buffer, so the space freed by reads can take new writes. TraceBufferV2 "  \
-    "compacts only with experimental_trace_buffer_v2_compaction. Includes "    \
+    "buffer, so the space freed by reads can take new writes. Includes "       \
     "compactions that moved no chunks, but not skipped ones or calls on "      \
     "read-only buffers."),                                                     \
   F(traced_buf_compactions_skipped,       kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
@@ -392,9 +406,10 @@ namespace perfetto::trace_processor::stats {
       "in traced_buf_chunks_discarded. A high count means write batches "      \
       "often outgrow staging, so use a larger buffer."),                       \
   F(traced_buf_trace_writer_packet_loss,  kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,         \
-      "The tracing service observed packet loss for this buffer during this "  \
-      "tracing session. This also counts packet loss that happened before "    \
-      "the RING_BUFFER start or after the DISCARD buffer end."),               \
+      "TraceBufferV1 only: the tracing service observed packet loss for this " \
+      "buffer during this tracing session. This also counts packet loss that " \
+      "happened before the RING_BUFFER start or after the "                    \
+      "DISCARD buffer end."),                                                  \
   F(traced_buf_sequence_packet_loss,      kIndexed, kDataLoss, kAnalysis, Scope::kMachineAndTrace,      \
       "The number of groups of consecutive packets lost in each sequence for " \
       "this buffer"),                                                          \
@@ -836,6 +851,10 @@ namespace perfetto::trace_processor::stats {
   F(winscope_protolog_param_mismatch,                                          \
                                           kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Message had mismatching parameters!"),                                  \
+  F(winscope_protolog_viewer_config_duplicates,                                \
+                                          kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+      "ProtoLogViewerConfig packets containing duplicate MessageData or "      \
+      "Group entries. See trace_import_logs for duplicate payload bytes."),    \
   F(winscope_viewcapture_parse_errors,                                         \
                                           kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
       "ViewCapture packet has unknown fields, which results in some "          \

@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 
+#include "perfetto/base/compiler.h"
 #include "perfetto/base/proc_utils.h"
 #include "perfetto/base/time.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
@@ -80,8 +81,9 @@ class TraceWriterV2ImplTestPeer;
 //
 // This class decides:
 // - When to ask for a drain:
-//   - After a publication, if the ring buffer's outstanding positions reach
-//     the arbiter's drain occupancy threshold.
+//   - After each publication. The arbiter asks for a drain only when both
+//     the outstanding positions and the positions reserved since the last
+//     request reach its drain occupancy threshold.
 //   - After failed claims, if the writer drops the data. Only the reader can
 //     move past those positions.
 //   - Before each wait for space.
@@ -170,7 +172,13 @@ class TraceWriterV2Impl : public TraceWriter,
   // - If no chunk is free, applies the policy through TryStallForSpace(). If
   //   the policy drops the packet, enters drop mode and returns the drop
   //   buffer.
-  protozero::ContiguousMemoryRange BeginPacketFragment(
+  PERFETTO_ALWAYS_INLINE protozero::ContiguousMemoryRange BeginPacketFragment(
+      bool continues_from_prev);
+
+  // BeginPacketFragment() after |range|, the first attempt, did not return
+  // space outside drop mode.
+  protozero::ContiguousMemoryRange BeginPacketFragmentSlowPath(
+      SharedRingBufferWriter::FragmentRange range,
       bool continues_from_prev);
 
   // Publishes the open fragment, if any.
@@ -182,7 +190,11 @@ class TraceWriterV2Impl : public TraceWriter,
   // - If the policy drops the fragment, enters drop mode for the rest of the
   //   packet.
   // - Returns with no relocation pending in |ring_buffer_writer_|.
-  void EndPacketFragment(bool continues_on_next);
+  PERFETTO_ALWAYS_INLINE void EndPacketFragment(bool continues_on_next);
+
+  // EndPacketFragment() after EndFragment() returned |result|, which is not
+  // kSuccess. Returns false if the rest of the packet is dropped.
+  bool RetryEndPacketFragment(SharedRingBufferWriter::EndFragmentResult result);
 
   // Decides what to do after |ring_buffer_writer_| found no free chunk: wait
   // for the reader, or drop the data.

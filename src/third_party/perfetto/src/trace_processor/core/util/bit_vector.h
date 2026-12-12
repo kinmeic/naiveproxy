@@ -24,10 +24,10 @@
 #include <limits>
 #include <utility>
 
+#include "perfetto/base/bits.h"
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
-#include "perfetto/ext/base/bits.h"
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/slab.h"
@@ -105,6 +105,9 @@ struct BitVector {
     }
     return BitVector(std::move(words), size);
   }
+
+  // The words holding the bits, bit i at bit i % 64 of word i / 64.
+  const uint64_t* data() const { return words_.data(); }
 
   // Returns the number of set bits in the vector.
   PERFETTO_ALWAYS_INLINE uint64_t CountSetBits() const {
@@ -327,6 +330,26 @@ struct BitVector {
     ForEachSourceChunk(
         at, src, from, count,
         [this](uint64_t a, uint64_t word, uint64_t n) { OrBits(a, word, n); });
+  }
+
+  // Set bits [0, count) to, or AND them with, `src` bits from `from`, which
+  // must start a word. Faster than AndBitsFrom as whole words are read, but the
+  // bits of the last word from `count` on may change too.
+  void CopyWordsFrom(const BitVector& src, uint64_t from, uint64_t count) {
+    PERFETTO_DCHECK(from % 64 == 0 && count <= size_ &&
+                    from + count <= src.size_);
+    memcpy(words_.data(), src.words_.data() + from / 64,
+           ((count + 63) / 64) * sizeof(uint64_t));
+  }
+  void AndWordsFrom(const BitVector& src, uint64_t from, uint64_t count) {
+    PERFETTO_DCHECK(from % 64 == 0 && count <= size_ &&
+                    from + count <= src.size_);
+    uint64_t* words = words_.data();
+    const uint64_t* src_words = src.words_.data() + from / 64;
+    uint64_t n = (count + 63) / 64;
+    for (uint64_t i = 0; i < n; ++i) {
+      words[i] &= src_words[i];
+    }
   }
 
   // ANDs `src` bits [from, from + count) into bits [at, at + count).

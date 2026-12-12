@@ -90,6 +90,20 @@ void QuicConnectionPeer::SetPeerAddress(QuicConnection* connection,
 void QuicConnectionPeer::SetDirectPeerAddress(
     QuicConnection* connection, const QuicSocketAddress& direct_peer_address) {
   connection->direct_peer_address_ = direct_peer_address;
+  if (connection->unify_peer_address_and_path_validation_) {
+    connection->default_path_.peer_address = direct_peer_address;
+  }
+}
+
+// static
+void QuicConnectionPeer::SetUnifyPeerAddressAndPathValidation(
+    QuicConnection* connection, bool value) {
+  connection->unify_peer_address_and_path_validation_ = value;
+  if (value && !connection->default_path_.peer_address.IsInitialized()) {
+    // Match the constructor, which initializes the default path's peer address
+    // when the flag is enabled.
+    connection->default_path_.peer_address = connection->direct_peer_address_;
+  }
 }
 
 // static
@@ -415,6 +429,12 @@ void QuicConnectionPeer::SetLastPacketDestinationAddress(
 }
 
 // static
+void QuicConnectionPeer::SetLastPacketSourceAddress(
+    QuicConnection* connection, const QuicSocketAddress& address) {
+  connection->last_received_packet_info_.source_address = address;
+}
+
+// static
 QuicPathValidator* QuicConnectionPeer::path_validator(
     QuicConnection* connection) {
   return &connection->path_validator_;
@@ -669,9 +689,33 @@ bool QuicConnectionPeer::GetSpinBitEnabled(QuicConnection* connection) {
 }
 
 // static
+void QuicConnectionPeer::SetAllowDeferringAckOnlyPackets(
+    QuicConnection* connection, bool allow) {
+  connection->allow_deferring_ack_only_packets_ = allow;
+}
+
+// static
+bool QuicConnectionPeer::GetAllowDeferringAckOnlyPackets(
+    QuicConnection* connection) {
+  return connection->allow_deferring_ack_only_packets_;
+}
+
+// static
 QuicConnection::ReceivedPacketInfo&
 QuicConnectionPeer::GetLastReceivedPacketInfo(QuicConnection* connection) {
   return connection->last_received_packet_info_;
+}
+
+// static
+QuicConnectionVisitorInterface* QuicConnectionPeer::GetVisitor(
+    QuicConnection* connection) {
+  return connection->visitor_;
+}
+
+// static
+void QuicConnectionPeer::SetAddressValidatedViaToken(QuicConnection* connection,
+                                                     bool validated) {
+  connection->stats_.address_validated_via_token = validated;
 }
 
 }  // namespace test

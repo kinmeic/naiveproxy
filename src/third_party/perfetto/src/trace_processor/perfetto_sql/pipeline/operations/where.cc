@@ -25,6 +25,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/regex.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -33,8 +34,9 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/exec/filter.h"
-#include "src/trace_processor/core/exec/filter_value.h"
+#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
+#include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
@@ -46,16 +48,30 @@ namespace ex = core::exec;
 namespace {
 
 static constexpr char kOperators[] =
-    "an operator other than =, !=, <, <=, >, >=, GLOB, IN, BETWEEN and "
-    "IS [NOT] NULL";
+    "an operator other than =, !=, <, <=, >, >=, GLOB, REGEXP, IN, BETWEEN "
+    "and IS [NOT] NULL";
+
+// The value `p` compares with, if whoever runs the plan gives it: an external
+// literal or a bound param.
+const Literal* GivenOf(const WherePredicate& p,
+                       const std::vector<Literal>& literals) {
+  if (p.literal_count != 1 || !literals[p.first_literal].is_given()) {
+    return nullptr;
+  }
+  return &literals[p.first_literal];
+}
 
 // What `p` should compare with to suit a column of storage `type`, if a literal
 // of it is a string where the column holds numbers, or the other way around.
-// GLOB and IS [NOT] NULL do not compare values.
+// GLOB, REGEXP and IS [NOT] NULL do not compare values, and a given value
+// has none yet.
 std::optional<std::string> LiteralMismatch(const WherePredicate& p,
                                            const std::vector<Literal>& literals,
                                            core::StorageType type) {
-  if (p.op.IsAnyOf<core::NullOp>() || p.op.Is<core::Glob>()) {
+  if (GivenOf(p, literals)) {
+    return std::nullopt;
+  }
+  if (p.op.IsAnyOf<core::NullOp>() || p.op.IsAnyOf<core::OnlyStringOp>()) {
     return std::nullopt;
   }
   bool string_column = type.Is<core::String>();
@@ -113,14 +129,33 @@ class Parser {
   }
 
   base::Status Like(uint32_t expr, const SyntaqliteLikeExpr& node) {
-    if (node.keyword != SYNTAQLITE_LIKE_KEYWORD_GLOB) {
-      return c_->Unsupported(expr, kOperators);
+    core::Op op = core::Glob{};
+    switch (static_cast<int>(node.keyword)) {
+      case SYNTAQLITE_LIKE_KEYWORD_GLOB:
+        break;
+      case SYNTAQLITE_LIKE_KEYWORD_REGEXP:
+        op = core::Regex{};
+        break;
+      default:
+        return c_->Unsupported(expr, kOperators);
     }
     if (node.negated) {
-      return c_->Unsupported(expr, "NOT GLOB");
+      return c_->Unsupported(expr,
+                             op.Is<core::Glob>() ? "NOT GLOB" : "NOT REGEXP");
     }
     ASSIGN_OR_RETURN(ColumnId column, c_->ResolveColumnExpr(node.operand));
-    return Add(expr, column, core::Glob{}, {node.pattern});
+    RETURN_IF_ERROR(Add(expr, column, op, {node.pattern}));
+    const Literal& pattern = literals_->back();
+    if (op.Is<core::Regex>() && pattern.is_string()) {
+      // As the SQL function is, a pattern which does not compile is an error.
+      base::StatusOr<base::Regex> regex = base::Regex::Create(pattern.text);
+      if (!regex.ok()) {
+        return c_->Expected(
+            node.pattern, std::string("a regular expression which compiles: ") +
+                              regex.status().c_message());
+      }
+    }
+    return base::OkStatus();
   }
 
   base::Status In(uint32_t expr, const SyntaqliteInExpr& node) {
@@ -139,28 +174,7 @@ class Parser {
   }
 
   base::Status Is(uint32_t expr, const SyntaqliteIsExpr& node) {
-    bool null;
-    switch (static_cast<int>(node.op)) {
-      case SYNTAQLITE_IS_OP_IS_NULL:
-        null = true;
-        break;
-      case SYNTAQLITE_IS_OP_NOT_NULL:
-      case SYNTAQLITE_IS_OP_NOT_NULL_SPACED:
-        null = false;
-        break;
-      case SYNTAQLITE_IS_OP_IS:
-      case SYNTAQLITE_IS_OP_IS_NOT: {
-        const auto* right = Node<SyntaqliteNode>(c_->parser(), node.right);
-        if (right->tag != SYNTAQLITE_NODE_LITERAL ||
-            right->literal.literal_type != SYNTAQLITE_LITERAL_TYPE_NULL) {
-          return c_->Unsupported(expr, "IS other than IS [NOT] NULL");
-        }
-        null = node.op == SYNTAQLITE_IS_OP_IS;
-        break;
-      }
-      default:
-        return c_->Unsupported(expr, "IS other than IS [NOT] NULL");
-    }
+    ASSIGN_OR_RETURN(bool null, CompileIsNull(c_, expr, node));
     ASSIGN_OR_RETURN(ColumnId column, c_->ResolveColumnExpr(node.left));
     core::Op op = null ? core::Op(core::IsNull{}) : core::Op(core::IsNotNull{});
     return Add(expr, column, op, {});
@@ -228,15 +242,20 @@ class Parser {
 
 // The type a column of no known type is converted to, for Filter to read it:
 // the type its literals have. Strings win, as SQL compares a number with a
-// string by type. None for IS [NOT] NULL, which reads any column.
+// string by type. None for IS [NOT] NULL, which reads any column, or for a
+// given value, which has none yet. GLOB and REGEXP match only strings,
+// whatever is given.
 std::optional<core::StorageType> TypeForLiterals(
     const WherePredicate& p,
     const std::vector<Literal>& literals) {
   if (p.op.IsAnyOf<core::NullOp>()) {
     return std::nullopt;
   }
-  if (p.op.Is<core::Glob>()) {
+  if (p.op.IsAnyOf<core::OnlyStringOp>()) {
     return core::String{};
+  }
+  if (GivenOf(p, literals)) {
+    return std::nullopt;
   }
   core::StorageType type = core::Int64{};
   for (uint32_t i = 0; i < p.literal_count; ++i) {
@@ -251,9 +270,31 @@ std::optional<core::StorageType> TypeForLiterals(
   return type;
 }
 
+// The value `p` tests a column of storage `type` with: its literals, cast now
+// unless they are a bound param.
+PlannedParam PlanValue(const WherePredicate& p,
+                       const std::vector<Literal>& literals,
+                       core::StorageType type,
+                       const StringPool& pool) {
+  PlannedParam value;
+  value.literals.assign(literals.begin() + p.first_literal,
+                        literals.begin() + p.first_literal + p.literal_count);
+  value.type = type;
+  value.op = p.op;
+  if (const Literal* given = GivenOf(p, literals)) {
+    value.state = given->is_bound() ? PlannedParam::State::kBound
+                                    : PlannedParam::State::kExternal;
+  } else {
+    value.state = PlannedParam::State::kConstant;
+    value.value =
+        CastLiterals(p.op, value.literals.data(), p.literal_count, type, pool);
+  }
+  return value;
+}
+
 }  // namespace
 
-const OperationRegistration Where::kRegistration{
+constexpr OperationRegistration Where::kRegistration{
     SYNTAQLITE_NODE_PERFETTO_PIPE_WHERE, &BuildPlan,
     OperationRegistration::Encoding{8, &MakeOperation<Where>}};
 
@@ -267,6 +308,15 @@ base::Status Where::BuildPlan(Compiler* c, uint32_t stage) {
   return base::OkStatus();
 }
 
+void Where::AddToPlan(LogicalPlan* plan,
+                      std::vector<WherePredicate> predicates,
+                      std::vector<Literal> literals) {
+  Where where;
+  where.predicates_ = std::move(predicates);
+  where.literals_ = std::move(literals);
+  plan->AddNode(std::move(where), {plan->root()});
+}
+
 std::optional<uint32_t> Where::Prune(std::vector<bool>* needed) {
   for (const WherePredicate& p : predicates_) {
     (*needed)[p.column] = true;
@@ -277,12 +327,13 @@ std::optional<uint32_t> Where::Prune(std::vector<bool>* needed) {
 InputNeeds Where::Needs(uint32_t) const {
   // Filter reads only columns of one type, but for IS [NOT] NULL. A column of
   // no known type carries a type per row, so it is converted to the literals'
-  // type. GLOB matches only strings.
+  // type. GLOB and REGEXP match only strings.
   InputNeeds needs;
   for (const WherePredicate& p : predicates_) {
     if (std::optional<core::StorageType> wanted =
             TypeForLiterals(p, literals_)) {
-      needs.types_first.push_back({p.column, *wanted, !p.op.Is<core::Glob>()});
+      needs.types_first.push_back(
+          {p.column, *wanted, !p.op.IsAnyOf<core::OnlyStringOp>()});
     }
   }
   return needs;
@@ -291,13 +342,31 @@ InputNeeds Where::Needs(uint32_t) const {
 OutputProperties Where::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
   out.DropRows();
-  // A rewrite may have cast some already.
-  std::vector<std::optional<ex::FilterValue>>& values = c.filter_values();
+  std::vector<PlannedParam>& values = c.params();
   values.resize(predicates_.size());
   for (uint32_t i = 0; i < predicates_.size(); ++i) {
     const WherePredicate& p = predicates_[i];
+    // A rewrite may have planned it already.
+    if (values[i].state != PlannedParam::State::kUnplanned) {
+      continue;
+    }
+    if (p.op.IsAnyOf<core::NullOp>()) {
+      values[i].state = PlannedParam::State::kNone;
+      continue;
+    }
     std::optional<core::StorageType> type = out.TypeOf(p.column).storage();
     if (!type) {
+      if (!GivenOf(p, literals_)) {
+        continue;
+      }
+      // A column holding no values matches no comparison, whatever is given.
+      if (!out.TypeOf(p.column).is_null()) {
+        c.Fail(
+            base::ErrStatus("WHERE: a given value needs a column of a known "
+                            "type"));
+        return out;
+      }
+      values[i].state = PlannedParam::State::kConstant;
       continue;
     }
     if (std::optional<std::string> mismatch =
@@ -305,11 +374,7 @@ OutputProperties Where::Derive(DeriveContext& c) const {
       c.Fail(base::ErrStatus("WHERE: expected %s", mismatch->c_str()));
       return out;
     }
-    if (values[i] || p.op.IsAnyOf<core::NullOp>()) {
-      continue;
-    }
-    values[i] = CastLiterals(p.op, literals_.data() + p.first_literal,
-                             p.literal_count, *type, *c.context().pool);
+    values[i] = PlanValue(p, literals_, *type, *c.context().pool);
   }
   return out;
 }
@@ -330,7 +395,7 @@ void Where::Rewrite(BoundPlan* bound,
   // A scan converts no column, so only conditions on columns of a known type,
   // read as the table stores them, have values to search with. They are what
   // these conditions test whether or not the scan answers them.
-  std::vector<std::optional<ex::FilterValue>> values(where.predicates_.size());
+  std::vector<PlannedParam> values(where.predicates_.size());
   std::vector<uint32_t> predicate_indices;
   std::vector<Scan::Condition> conditions;
   for (uint32_t i = 0; i < where.predicates_.size(); ++i) {
@@ -338,19 +403,21 @@ void Where::Rewrite(BoundPlan* bound,
     std::optional<core::StorageType> type =
         bound->planned[scan_id].output.TypeOf(p.column).storage();
     if (!type || p.op.IsAnyOf<core::NullOp>() ||
-        (p.op.Is<core::Glob>() && !type->Is<core::String>()) ||
+        (p.op.IsAnyOf<core::OnlyStringOp>() && !type->Is<core::String>()) ||
         LiteralMismatch(p, where.literals_, *type)) {
       continue;
     }
-    values[i] = CastLiterals(p.op, where.literals_.data() + p.first_literal,
-                             p.literal_count, *type, *context.pool);
+    values[i] = PlanValue(p, where.literals_, *type, *context.pool);
     predicate_indices.push_back(i);
-    conditions.push_back({p.column, p.op, &*values[i]});
+    conditions.push_back({p.column, p.op,
+                          values[i].state == PlannedParam::State::kConstant
+                              ? &values[i].value
+                              : nullptr});
   }
   std::optional<Scan::SearchPlan> searched =
       scan.PlanSearch(conditions, *bound->bindings.dataframes[scan_id]);
   if (!searched) {
-    bound->planned[self].filter_values = std::move(values);
+    bound->planned[self].params = std::move(values);
     return;
   }
 
@@ -358,8 +425,8 @@ void Where::Rewrite(BoundPlan* bound,
   ScanSearch search;
   search.kind = searched->kind;
   search.index = searched->index;
-  std::vector<std::optional<ex::FilterValue>>& scan_values =
-      bound->planned[scan_id].filter_values;
+  search.sorted = searched->sorted;
+  std::vector<PlannedParam>& scan_values = bound->planned[scan_id].params;
   std::vector<bool> moved(where.predicates_.size(), false);
   for (uint32_t j : searched->answered) {
     uint32_t i = predicate_indices[j];
@@ -370,7 +437,7 @@ void Where::Rewrite(BoundPlan* bound,
   scan.SetSearch(std::move(search));
   PlanNodeInputs(bound, scan_id, context);
   std::vector<WherePredicate> kept;
-  std::vector<std::optional<ex::FilterValue>> kept_values;
+  std::vector<PlannedParam> kept_values;
   for (uint32_t i = 0; i < where.predicates_.size(); ++i) {
     if (!moved[i]) {
       kept.push_back(where.predicates_[i]);
@@ -378,7 +445,7 @@ void Where::Rewrite(BoundPlan* bound,
     }
   }
   where.predicates_ = std::move(kept);
-  bound->planned[self].filter_values = std::move(kept_values);
+  bound->planned[self].params = std::move(kept_values);
   if (where.predicates_.empty()) {
     plan.Bypass(self);
   }
@@ -392,8 +459,8 @@ void Where::Lower(Lowering* c, const PlanNode& node) const {
     ex::Filter::Condition condition;
     condition.column = c->QueryPosition(predicates_[i].column);
     condition.op = predicates_[i].op;
-    if (std::optional<uint32_t> value = c->TakeFilterValue(node, i)) {
-      condition.value = *value;
+    if (std::optional<uint32_t> value = c->TakeParam(node, i)) {
+      condition.param = *value;
     }
     conditions.push_back(condition);
   }

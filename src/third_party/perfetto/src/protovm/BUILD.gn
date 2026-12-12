@@ -31,6 +31,8 @@ perfetto_component("protovm") {
     "owned_ptr.h",
     "parser.cc",
     "parser.h",
+    "program.cc",
+    "program.h",
     "ro_cursor.cc",
     "ro_cursor.h",
     "rw_proto.cc",
@@ -42,9 +44,9 @@ perfetto_component("protovm") {
     "vm.cc",
     "vm.h",
   ]
+  public_deps = [ "../../protos/perfetto/protovm:zero" ]
   deps = [
     "../../gn:default_deps",
-    "../../protos/perfetto/protovm:zero",
     "../base",
     "../protozero",
   ]
@@ -97,6 +99,10 @@ if (enable_perfetto_benchmarks) {
       "../base:test_support",
       "../protozero",
     ]
-    sources = [ "vm_benchmark.cc" ]
+    sources = [
+      "test/utils.cc",
+      "test/utils.h",
+      "vm_benchmark.cc",
+    ]
   }
 }

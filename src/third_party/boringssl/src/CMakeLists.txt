@@ -110,7 +110,7 @@ elseif(MSVC)
   # __cplusplus. See https://devblogs.microsoft.com/cppblog/msvc-now-correctly-reports-__cplusplus/
   # If this becomes too problematic for downstream code, we can look at
   # _MSVC_LANG.
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -utf-8 -Zc:__cplusplus")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -utf-8 -Zc:__cplusplus -Zc:preprocessor")
 endif()
 
 if(WIN32)
@@ -353,8 +353,8 @@ if(USE_CUSTOM_LIBCXX)
   target_include_directories(libcxx PRIVATE util/bot/llvm-libc)
   set_target_properties(
     libcxx libcxxabi PROPERTIES
-    # libc++ and libc++abi must be built in C++23 mode.
-    CXX_STANDARD 23
+    # libc++ and libc++abi must be built in C++26 mode.
+    CXX_STANDARD 26
     CXX_STANDARD_REQUIRED TRUE
   )
   # libc++abi depends on libc++ internal headers.
@@ -767,6 +767,8 @@ target_link_libraries(bssl ssl crypto)
 if(BUILD_TESTING)
   add_executable(generate_mldsa_certs pki/testdata/verify_unittest/generate_mldsa_certs.cc)
   target_link_libraries(generate_mldsa_certs crypto)
+  add_executable(generate_mtc_ca_intermediate_certs pki/testdata/verify_unittest/generate_mtc_ca_intermediate_certs.cc)
+  target_link_libraries(generate_mtc_ca_intermediate_certs crypto)
 endif()
 
 if(FUZZ)
