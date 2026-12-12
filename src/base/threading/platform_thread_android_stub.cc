@@ -14,7 +14,6 @@
 #include "base/lazy_instance.h"
 #include "base/logging.h"
 #include "base/threading/platform_thread_internal_posix.h"
-#include "base/threading/thread_id_name_manager.h"
 #include "third_party/abseil-cpp/absl/types/optional.h"
 
 namespace base {
@@ -73,8 +72,8 @@ void RemoveThreadTypeOverride(
     ThreadType initial_thread_type) {}
 }  // namespace internal
 
-void PlatformThread::SetName(const std::string& name) {
-  ThreadIdNameManager::GetInstance()->SetName(name);
+void PlatformThreadBase::SetName(const std::string& name) {
+  SetNameCommon(name);
 
   // Like linux, on android we can get the thread names to show up in the
   // debugger by setting the process name for the LWP.
@@ -88,6 +87,9 @@ void PlatformThread::SetName(const std::string& name) {
   if (err < 0 && errno != EPERM)
     DPLOG(ERROR) << "prctl(PR_SET_NAME)";
 }
+
+// The standalone implementation uses fixed priorities, not feature params.
+void PlatformThreadAndroid::InitializeFeatures() {}
 
 void InitThreading() {}
 
