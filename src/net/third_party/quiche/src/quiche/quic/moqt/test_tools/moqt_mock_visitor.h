@@ -5,6 +5,7 @@
 #ifndef QUICHE_QUIC_MOQT_TOOLS_MOQT_MOCK_VISITOR_H_
 #define QUICHE_QUIC_MOQT_TOOLS_MOQT_MOCK_VISITOR_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -180,7 +181,6 @@ class TestTrackPublisher : public MoqtTrackPublisher {
     PublishedObjectMetadata metadata;
     metadata.location = location;
     metadata.subgroup = subgroup;
-    metadata.properties = "";
     metadata.status = MoqtObjectStatus::kNormal;
     metadata.publisher_priority = 128;
     metadata.first_object_in_subgroup = location.object == 0;
@@ -313,7 +313,7 @@ class MockSessionToUniStreamInterface : public SessionToUniStreamInterface {
   MockSessionToUniStreamInterface() = default;
   ~MockSessionToUniStreamInterface() override = default;
 
-  MOCK_METHOD(bool, deliver_partial_objects, (), (const, override));
+  MOCK_METHOD(size_t, max_undelivered_object, (), (const, override));
   MOCK_METHOD(void, OnMalformedTrack, (ObjectSubscriber*), (override));
   MOCK_METHOD(quiche::QuicheWeakPtr<ObjectSubscriber>, GetSubscribe, (uint64_t),
               (override));

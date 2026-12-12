@@ -450,7 +450,6 @@ QuicFramer::QuicFramer(const ParsedQuicVersionVector& supported_versions,
       expected_server_connection_id_length_(
           expected_server_connection_id_length),
       expected_client_connection_id_length_(0),
-      supports_multiple_packet_number_spaces_(false),
       last_written_packet_number_length_(0),
       peer_ack_delay_exponent_(kDefaultAckDelayExponent),
       local_ack_delay_exponent_(kDefaultAckDelayExponent),
@@ -1798,7 +1797,7 @@ bool QuicFramer::ProcessIetfDataPacket(QuicDataReader* encrypted_reader,
                   header->long_packet_type == HANDSHAKE ||
                   header->long_packet_type == ZERO_RTT_PROTECTED);
     // Process packet number.
-    if (supports_multiple_packet_number_spaces_) {
+    if (version_.IsIetfQuic()) {
       PacketNumberSpace pn_space = GetPacketNumberSpace(*header);
       if (pn_space == NUM_PACKET_NUMBER_SPACES) {
         return RaiseError(QUIC_INVALID_PACKET_HEADER);
@@ -1930,7 +1929,7 @@ bool QuicFramer::ProcessIetfDataPacket(QuicDataReader* encrypted_reader,
 
   // Update the largest packet number after we have decrypted the packet
   // so we are confident is not attacker controlled.
-  if (supports_multiple_packet_number_spaces_) {
+  if (version_.IsIetfQuic()) {
     largest_decrypted_packet_numbers_[QuicUtils::GetPacketNumberSpace(
                                           decrypted_level)]
         .UpdateMax(header->packet_number);
@@ -3886,7 +3885,7 @@ bool QuicFramer::ProcessIetfTimestampsInAckFrame(
   //
   // Timestamp Range {
   //    Delta Largest Acknowledged (i),
-  //    Timestamp Delta Count (i),
+  //    Additional Timestamp Delta Count (i),
   //    Timestamp Delta (i) ...,
   //  }
   for (uint64_t i = 0; i < timestamp_range_count; i++) {
@@ -3900,16 +3899,17 @@ bool QuicFramer::ProcessIetfTimestampsInAckFrame(
       set_detailed_error("Receive delta largest acked too high.");
       return false;
     }
-    QuicPacketNumber packet_number = largest_acked - delta;
-    uint64_t timestamp_count;
-    if (!reader->ReadVarInt62(&timestamp_count)) {
+    const QuicPacketNumber first_packet_number = largest_acked - delta;
+    uint64_t additional_timestamp_count;
+    if (!reader->ReadVarInt62(&additional_timestamp_count)) {
       set_detailed_error("Unable to read receive timestamp count.");
       return false;
     }
-    if (packet_number.ToUint64() < timestamp_count) {
+    if (first_packet_number.ToUint64() < additional_timestamp_count) {
       set_detailed_error("Receive timestamp count too high.");
       return false;
     }
+    const uint64_t timestamp_count = additional_timestamp_count + 1;
     total_timestamp_count += timestamp_count;
     if (total_timestamp_count > local_max_receive_timestamps_per_ack_) {
       set_detailed_error("Too many receive timestamps in ACK frame.");
@@ -3927,9 +3927,10 @@ bool QuicFramer::ProcessIetfTimestampsInAckFrame(
       // The first timestamp delta is relative to peer's reference time; whereas
       // subsequent deltas are relative to the previous delta in decreasing
       // packet order.
+      // Per draft-ietf-quic-receive-ts-04 Section 6.1, decoded Timestamp Delta
+      // values must not exceed 2^62 - 1 microseconds.
       if (timestamp_delta >
-          (static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) >>
-           local_receive_timestamps_exponent_)) {
+          (quiche::kVarInt62MaxValue >> local_receive_timestamps_exponent_)) {
         set_detailed_error("Receive timestamp delta too high.");
         return false;
       }
@@ -3946,12 +3947,11 @@ bool QuicFramer::ProcessIetfTimestampsInAckFrame(
         set_detailed_error("Receive timestamp delta too high.");
         return false;
       }
-      if (!visitor_->OnAckTimestamp(packet_number, *receive_time)) {
+      if (!visitor_->OnAckTimestamp(first_packet_number - j, *receive_time)) {
         set_detailed_error(
             "Visitor suppresses further processing of ACK frame.");
         return false;
       }
-      packet_number--;
     }
   }
   return true;
@@ -6247,22 +6247,6 @@ uint8_t QuicFramer::GetIetfStreamFrameTypeByte(
     type_byte |= IETF_STREAM_FRAME_FIN_BIT;
   }
   return type_byte;
-}
-
-void QuicFramer::EnableMultiplePacketNumberSpacesSupport() {
-  if (supports_multiple_packet_number_spaces_) {
-    QUIC_BUG(quic_bug_10850_91)
-        << "Multiple packet number spaces has already been enabled";
-    return;
-  }
-  if (largest_packet_number_.IsInitialized()) {
-    QUIC_BUG(quic_bug_10850_92)
-        << "Try to enable multiple packet number spaces support after any "
-           "packet has been received.";
-    return;
-  }
-
-  supports_multiple_packet_number_spaces_ = true;
 }
 
 // static

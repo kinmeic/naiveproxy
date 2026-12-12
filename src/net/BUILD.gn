@@ -125,8 +125,19 @@ proto_library("device_bound_sessions_storage_proto") {
   sources = [ "device_bound_sessions/proto/storage.proto" ]
 }
 
+# Pure header target for `RequestPriority` so `:net_features` can declare
+# `RequestPriority` feature parameters without circular dependencies on
+# `component("net")`, while restricting visibility to `//net` because
+# `RequestPriorityToString()` is defined in `component("net")`.
+source_set("request_priority_header") {
+  visibility = [ ":*" ]
+  sources = [ "base/request_priority.h" ]
+  public_deps = [ "//net/base:net_export_header" ]
+}
+
 source_set("net_features") {
   sources = [ "base/features.h" ]
+  public_deps = [ ":request_priority_header" ]
   deps = [
     ":buildflags",
     ":disk_cache_buildflags",
@@ -137,6 +148,8 @@ source_set("net_features") {
 }
 
 component("net") {
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
+
   sources = [
     "base/address_family.cc",
     "base/address_family.h",
@@ -268,7 +281,6 @@ component("net") {
     "base/reconnect_notifier.cc",
     "base/reconnect_notifier.h",
     "base/request_priority.cc",
-    "base/request_priority.h",
     "base/scheduler/net_task_priority.cc",
     "base/scheduler/net_task_priority.h",
     "base/scheduler/net_task_queues.cc",
@@ -277,6 +289,8 @@ component("net") {
     "base/scheduler/net_task_scheduler.h",
     "base/scheduler/sequence_manager_configurator.cc",
     "base/scheduler/sequence_manager_configurator.h",
+    "base/scheduler/task_runner.cc",
+    "base/scheduler/task_runner.h",
     "base/scheme_host_port_matcher.cc",
     "base/scheme_host_port_matcher.h",
     "base/scheme_host_port_matcher_result.h",
@@ -287,8 +301,6 @@ component("net") {
     "base/sockaddr_storage.h",
     "base/switches.h",
     "base/sys_addrinfo.h",
-    "base/task/task_runner.cc",
-    "base/task/task_runner.h",
     "base/transport_info.cc",
     "base/transport_info.h",
     "base/upload_bytes_element_reader.cc",
@@ -601,6 +613,7 @@ component("net") {
     "http/http_auth_handler_factory.h",
     "http/http_auth_handler_ntlm.cc",
     "http/http_auth_handler_ntlm.h",
+    "http/http_auth_mechanism.cc",
     "http/http_auth_mechanism.h",
     "http/http_auth_multi_round_parse.cc",
     "http/http_auth_multi_round_parse.h",
@@ -704,6 +717,7 @@ component("net") {
     "http/http_stream_pool_tcp_based_attempt.h",
     "http/http_stream_request.cc",
     "http/http_stream_request.h",
+    "http/http_transaction.cc",
     "http/http_transaction.h",
     "http/http_transaction_factory.h",
     "http/http_util.cc",
@@ -1103,7 +1117,6 @@ component("net") {
     "spdy/spdy_stream.h",
     "spdy/spdy_write_queue.cc",
     "spdy/spdy_write_queue.h",
-    "ssl/cert_compression.cc",
     "ssl/cert_compression.h",
     "ssl/client_cert_identity.cc",
     "ssl/client_cert_identity.h",
@@ -1234,6 +1247,7 @@ component("net") {
     ":disk_cache_buildflags",
     ":net_features",
     ":net_public_deps",
+    ":request_priority_header",
     "//base",
     "//net/base:net_export_header",
     "//net/dns",
@@ -1544,7 +1558,6 @@ component("net") {
       "disk_cache/cache_util_posix.cc",
       "disk_cache/simple/simple_util_posix.cc",
       "http/url_security_manager_posix.cc",
-      "socket/extra_socket_defines.h",
       "socket/socket_posix.cc",
       "socket/socket_posix.h",
       "socket/tcp_socket_posix.cc",
@@ -1853,6 +1866,7 @@ component("net") {
   } else {
     sources += [ "filter/brotli_source_stream_disabled.cc" ]
   }
+  sources += [ "ssl/cert_compression.cc" ]
 
   # Zstd support.
   if (!disable_zstd_filter) {
@@ -1960,6 +1974,7 @@ source_set("net_deps") {
     ":isolation_info_proto",
     ":net_features",
     ":preload_decoder",
+    ":request_priority_header",
     "//base",
     "//net/base:constants",
     "//net/base:net_export_header",

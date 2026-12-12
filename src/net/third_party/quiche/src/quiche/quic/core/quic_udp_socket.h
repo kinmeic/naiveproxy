@@ -12,6 +12,7 @@
 
 #include "quiche/quic/core/io/socket.h"
 #include "quiche/quic/core/quic_constants.h"
+#include "quiche/quic/core/quic_time.h"
 #include "quiche/quic/core/quic_types.h"
 #include "quiche/quic/core/quic_utils.h"
 #include "quiche/quic/platform/api/quic_ip_address.h"
@@ -140,6 +141,18 @@ class QUICHE_EXPORT QuicUdpPacketInfo {
     return receive_timestamp_;
   }
 
+  // Returns the kernel receive timestamp if present, or QuicTime::Zero()
+  // otherwise. Note that this timestamp comes from the OS kernel clock and may
+  // not share an epoch with a connection's QuicClock.
+  QuicTime GetReceiveTimestamp() const {
+    if (HasValue(QuicUdpPacketInfoBit::RECV_TIMESTAMP)) {
+      return QuicTime::Zero() +
+             QuicTime::Delta::FromMicroseconds(
+                 static_cast<int64_t>(receive_timestamp_.ToUNIXMicroseconds()));
+    }
+    return QuicTime::Zero();
+  }
+
   void SetReceiveTimestamp(QuicWallTime receive_timestamp) {
     receive_timestamp_ = receive_timestamp;
     bitmask_.Set(QuicUdpPacketInfoBit::RECV_TIMESTAMP);
@@ -248,6 +261,14 @@ class QUICHE_EXPORT QuicUdpSocketApi {
   bool EnableReceiveTimestamp(QuicUdpSocketFd fd);
   bool EnableReceiveTtlForV4(QuicUdpSocketFd fd);
   bool EnableReceiveTtlForV6(QuicUdpSocketFd fd);
+
+  // Enables UDP generic receive offload (GRO) on |fd|. The kernel may then
+  // coalesce back-to-back datagrams of the same size from the same peer into a
+  // GRO train, which a read returns as a single result. Only enable this if
+  // every reader of |fd| requests QuicUdpPacketInfoBit::IS_GRO and has packet
+  // buffers large enough for a whole train (see ForEachGroSegment); otherwise
+  // trains are lost. Returns false if UDP GRO is not supported.
+  bool EnableUdpGro(QuicUdpSocketFd fd);
 
   // Wait for |fd| to become readable, up to |timeout|.
   // Return true if |fd| is readable upon return.

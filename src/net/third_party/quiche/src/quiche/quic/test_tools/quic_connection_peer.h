@@ -85,6 +85,11 @@ class QuicConnectionPeer {
       QuicConnection* connection,
       const QuicSocketAddress& effective_peer_address);
 
+  // Overrides the latched value of
+  // --quic_unify_peer_address_and_path_validation for |connection|.
+  static void SetUnifyPeerAddressAndPathValidation(QuicConnection* connection,
+                                                   bool value);
+
   static void SwapCrypters(QuicConnection* connection, QuicFramer* framer);
 
   static void SetCurrentPacket(QuicConnection* connection,
@@ -182,6 +187,9 @@ class QuicConnectionPeer {
   static void SetLastPacketDestinationAddress(QuicConnection* connection,
                                               const QuicSocketAddress& address);
 
+  static void SetLastPacketSourceAddress(QuicConnection* connection,
+                                         const QuicSocketAddress& address);
+
   static QuicPathValidator* path_validator(QuicConnection* connection);
 
   static QuicByteCount BytesReceivedOnDefaultPath(QuicConnection* connection);
@@ -274,8 +282,18 @@ class QuicConnectionPeer {
 
   static bool GetSpinBitEnabled(QuicConnection* connection);
 
+  static void SetAllowDeferringAckOnlyPackets(QuicConnection* connection,
+                                              bool allow);
+
+  static bool GetAllowDeferringAckOnlyPackets(QuicConnection* connection);
+
   static QuicConnection::ReceivedPacketInfo& GetLastReceivedPacketInfo(
       QuicConnection* connection);
+
+  static QuicConnectionVisitorInterface* GetVisitor(QuicConnection* connection);
+
+  static void SetAddressValidatedViaToken(QuicConnection* connection,
+                                          bool validated);
 };
 
 }  // namespace test

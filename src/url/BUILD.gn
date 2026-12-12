@@ -68,6 +68,7 @@ component("url") {
   public_deps = [
     "//base",
     "//build:robolectric_buildflags",
+    "//build/rust/crubit:annotations",
     "//net:cronet_buildflags",
   ]
 

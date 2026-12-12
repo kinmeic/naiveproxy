@@ -14,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/android/device_info.h"
 #include "base/command_line.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"

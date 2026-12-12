@@ -72,6 +72,12 @@ constexpr uint8_t kFlagsMask = SharedMemoryABI::ChunkHeader::kFlagsMask;
 constexpr uint8_t kChunkLossBefore = 0x40;
 static_assert((kChunkLossBefore & (kFlagsMask | kChunkIncomplete)) == 0);
 
+// This SMB v1 chunk ends with a packet the writer aborted. The loss is
+// reported after the chunk's packets, so they do not inherit the loss marker.
+constexpr uint8_t kChunkWriterAbortAfter = 0x20;
+static_assert((kChunkWriterAbortAfter &
+               (kFlagsMask | kChunkIncomplete | kChunkLossBefore)) == 0);
+
 // Compares two ChunkID(s) in a wrapping 32-bit ID space.
 // Returns:
 //   -1 if a comes before b in modular (wrapping) order.
@@ -351,6 +357,11 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
         seq_->skip_in_generation = buf_->read_generation_;
         end_reached = true;
       } else {
+        // Report a writer abort once the chunk's packets are read, so the next
+        // packet in the sequence gets it.
+        if (PERFETTO_UNLIKELY(iter_->flags & kChunkWriterAbortAfter)) {
+          seq_->AddDataLoss(DataLossReason::DATA_LOSS_WRITER_ABORT);
+        }
         // We read all the fragments for the current chunk. Erase it.
         seq_iter_.EraseCurrentChunk();
       }
@@ -537,6 +548,13 @@ ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
       if (frag_iter.chunk_corrupted()) {
         outcome.result = FragReassemblyResult::kDataLoss;
         outcome.reason = DataLossReason::DATA_LOSS_CHUNK_CORRUPTED;
+        break;
+      }
+      // The chunk is empty because the writer aborted the packet we are
+      // reassembling, so it can never complete.
+      if (PERFETTO_UNLIKELY(next_chunk->flags & kChunkWriterAbortAfter)) {
+        outcome.result = FragReassemblyResult::kDataLoss;
+        outcome.reason = DataLossReason::DATA_LOSS_WRITER_ABORT;
         break;
       }
       // This can happen if a chunk in the middle of a sequence is empty. Rare
@@ -907,7 +925,7 @@ void TraceBufferV2::CopyChunkUntrusted(
       // Either we found less fragments than what the header said, or some
       // fragment is out of bounds. The exception is a TraceWriter that
       // deliberately aborted the packet (kPacketSizeDropPacket), which is not
-      // an ABI violation and is accounted via trace_writer_packet_loss.
+      // an ABI violation and is reported via DATA_LOSS_WRITER_ABORT.
       if (!frag_iter.trace_writer_data_drop()) {
         stats_.set_abi_violations(stats_.abi_violations() + 1);
         PERFETTO_DCHECK(suppress_client_dchecks_for_testing_);
@@ -920,7 +938,10 @@ void TraceBufferV2::CopyChunkUntrusted(
                          static_cast<const void*>(f.begin),
                          static_cast<const void*>(f.begin + f.size));
   }
-  bool trace_writer_data_drop = frag_iter.trace_writer_data_drop();
+  const bool trace_writer_data_drop = frag_iter.trace_writer_data_drop();
+  if (PERFETTO_UNLIKELY(trace_writer_data_drop)) {
+    chunk_flags |= kChunkWriterAbortAfter;
+  }
 
   PERFETTO_CHECK(all_frags_size <= src_size);
   const uint16_t all_frags_size_u16 = static_cast<uint16_t>(all_frags_size);
@@ -954,10 +975,6 @@ void TraceBufferV2::CopyChunkUntrusted(
   if (seq->is_smb_v2) {
     stats_.set_abi_violations(stats_.abi_violations() + 1);
     return;
-  }
-  if (trace_writer_data_drop) {
-    stats_.set_trace_writer_packet_loss(stats_.trace_writer_packet_loss() + 1);
-    seq->AddDataLoss(DataLossReason::DATA_LOSS_WRITER_ABORT);
   }
 
   // Don't allow re-commit of chunks that have been consumed already, unless
@@ -1075,6 +1092,10 @@ void TraceBufferV2::CopyChunkUntrusted(
       // explicitly commits it.
       if (chunk_complete)
         recommit_chunk->flags &= ~kChunkIncomplete;
+      // A writer abort adds no payload, so set the flag before we skip an
+      // identical chunk below.
+      if (PERFETTO_UNLIKELY(trace_writer_data_drop))
+        recommit_chunk->flags |= kChunkWriterAbortAfter;
       if (all_frags_size == recommit_chunk->payload_size) {
         TRACE_BUFFER_V2_DLOG("  skipping recommit of identical chunk");
         return;
@@ -1460,7 +1481,12 @@ bool TraceBufferV2::TryPatchChunkContents(ProducerID producer_id,
   }
 
   if (chunk == nullptr) {
-    stats_.set_patches_failed(stats_.patches_failed() + 1);
+    // A late patch can target a chunk already read or evicted. Only count
+    // missing chunks newer than the last consumed chunk, or with no history.
+    if (!seq->last_chunk_consumed.has_value() ||
+        ChunkIdCompare(chunk_id, seq->last_chunk_consumed->chunk_id) > 0) {
+      stats_.set_patches_failed(stats_.patches_failed() + 1);
+    }
     return false;
   }
 

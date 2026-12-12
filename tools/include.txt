@@ -43,6 +43,8 @@
 ^third_party/blink/public/common/common_export.h
 ^third_party/boringssl
 ^third_party/brotli
+^third_party/rust-toolchain/lib/third_party/crubit/support/annotations.h
+^third_party/rust-toolchain/lib/third_party/crubit/support/annotations_internal.h
 ^third_party/closure_compiler/closure_args.gni
 ^third_party/closure_compiler/compile_js.gni
 ^third_party/compiler-rt/BUILD.gn

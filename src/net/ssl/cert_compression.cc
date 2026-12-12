@@ -9,13 +9,26 @@
 #include "third_party/boringssl/src/include/openssl/ssl.h"
 
 #if !defined(NET_DISABLE_BROTLI)
-#include "third_party/brotli/include/brotli/decode.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
+#include "net/base/features.h"
+#include "third_party/brotli/src/c/include/brotli/decode.h"
 #endif
 
 namespace net {
 namespace {
 
 #if !defined(NET_DISABLE_BROTLI)
+bool DecompressBrotli(base::span<const uint8_t> encoded,
+                      base::span<uint8_t> decoded) {
+  size_t decoded_size = decoded.size();
+  return BrotliDecoderDecompress(encoded.size(), encoded.data(), &decoded_size,
+                                 decoded.data()) ==
+             BROTLI_DECODER_RESULT_SUCCESS &&
+         decoded_size == decoded.size();
+}
+
 int DecompressBrotliCert(SSL* ssl,
                          CRYPTO_BUFFER** out,
                          size_t uncompressed_len,
@@ -28,10 +41,13 @@ int DecompressBrotliCert(SSL* ssl,
     return 0;
   }
 
-  size_t output_size = uncompressed_len;
-  if (BrotliDecoderDecompress(in_len, in, &output_size, data) !=
-          BROTLI_DECODER_RESULT_SUCCESS ||
-      output_size != uncompressed_len) {
+  // SAFETY: BoringSSL passes `in_len` bytes at `in`, and
+  // `CRYPTO_BUFFER_alloc()` allocated `uncompressed_len` bytes at `data`.
+  const base::span<const uint8_t> encoded =
+      UNSAFE_BUFFERS(base::span(in, in_len));
+  const base::span<uint8_t> decoded =
+      UNSAFE_BUFFERS(base::span(data, uncompressed_len));
+  if (!DecompressBrotli(encoded, decoded)) {
     return 0;
   }
 

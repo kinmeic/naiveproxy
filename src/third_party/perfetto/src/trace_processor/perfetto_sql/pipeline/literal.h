@@ -23,7 +23,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/filter_value.h"
+#include "src/trace_processor/core/exec/param_value.h"
 
 namespace perfetto::trace_processor {
 class StringPool;
@@ -34,15 +34,38 @@ namespace perfetto::trace_processor::pipeline {
 class Compiler;
 class PlanCodec;
 
-// A value written in a query: a number or a string. Unlike a filter value,
-// which a run binds, a literal is part of the plan and never changes.
+// A value written in a query: a number or a string; an external literal, a
+// value fixed for a whole execution of the plan which its caller gives; or a
+// bound param, which stands for one of the values a run binds.
 struct Literal {
-  enum class Type : uint8_t { kInt64, kDouble, kString };
+  enum class Type : uint8_t { kInt64, kDouble, kString, kExternal, kBound };
+
+  // Value `index` of those the caller gives when it sets the plan's literals
+  // (see RunParams::SetLiterals).
+  static Literal External(uint32_t index) {
+    Literal literal;
+    literal.type = Type::kExternal;
+    literal.bound = index;
+    return literal;
+  }
+
+  static Literal Bound(uint32_t index) {
+    Literal literal;
+    literal.type = Type::kBound;
+    literal.bound = index;
+    return literal;
+  }
 
   bool is_double() const { return type == Type::kDouble; }
   bool is_string() const { return type == Type::kString; }
+  bool is_external() const { return type == Type::kExternal; }
+  bool is_bound() const { return type == Type::kBound; }
+  // Whether the value is given by whoever runs the plan.
+  bool is_given() const { return is_external() || is_bound(); }
 
   Type type = Type::kInt64;
+  // For kExternal and kBound, which of the given values it is.
+  uint32_t bound = 0;
   int64_t int_value = 0;
   double double_value = 0;
   std::string text;
@@ -53,11 +76,34 @@ base::StatusOr<Literal> CompileLiteral(Compiler*, uint32_t expr);
 
 // Casts the `count` literals `op` compares with for a column of storage `type`,
 // as the dataframe's filters cast them.
-core::exec::FilterValue CastLiterals(const core::Op& op,
-                                     const Literal* literals,
-                                     uint32_t count,
-                                     core::StorageType type,
-                                     const StringPool& pool);
+core::exec::ParamValue CastLiterals(const core::Op& op,
+                                    const Literal* literals,
+                                    uint32_t count,
+                                    core::StorageType type,
+                                    const StringPool& pool);
+
+// What comparing a value with a literal comes to, once the literal is of the
+// value's type. Comparing an integer with 2.5, say, is decided without 2.5: `n
+// = 2.5` is never true, and `n > 2.5` is `n > 2`.
+struct ResolvedComparison {
+  enum class Kind : uint8_t {
+    // Compare with `literal`.
+    kCompare,
+    // True or false for every value which is not null.
+    kAlwaysTrue,
+    kAlwaysFalse,
+  };
+  Kind kind = Kind::kCompare;
+  Literal literal;
+};
+
+// Resolves comparing a number with the number `literal` by `op`, one of =, !=,
+// <,
+// <=, > and >=. The value is a double if `double_value`, else an integer. Means
+// what a filter on a column of that type means.
+ResolvedComparison ResolveLiteralComparison(const core::Op& op,
+                                            const Literal& literal,
+                                            bool double_value);
 
 // Writes or reads `literal`.
 void SerializeLiteral(PlanCodec&, Literal* literal);

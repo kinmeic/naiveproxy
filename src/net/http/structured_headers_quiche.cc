@@ -4,16 +4,11 @@
 
 #include <string_view>
 
-#include "base/feature.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/time/time.h"
 #include "net/http/structured_headers.h"
 
 namespace net::structured_headers {
-
-// The reduced Naive source set omits Chromium's Rust cxx/sfv dependencies, so
-// keep the default Quiche parser backend available here.
-BASE_FEATURE(kStructuredHeadersInRust, base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
 

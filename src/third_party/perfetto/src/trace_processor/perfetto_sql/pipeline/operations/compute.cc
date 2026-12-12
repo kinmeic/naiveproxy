@@ -34,7 +34,7 @@
 namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
 
-const OperationRegistration Compute::kRegistration{
+constexpr OperationRegistration Compute::kRegistration{
     std::numeric_limits<uint32_t>::max(), &BuildPlan,
     OperationRegistration::Encoding{10, &MakeOperation<Compute>}};
 
@@ -77,7 +77,8 @@ OutputProperties Compute::Derive(DeriveContext& c) const {
 
 void Compute::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
-  c->AddOperator(std::make_unique<ex::Compute>(c->QueryPrograms(node)));
+  c->AddOperator(
+      std::make_unique<ex::Compute>(c->QueryPrograms(node), c->context().pool));
 }
 
 const OperationRegistration& Compute::registration() const {

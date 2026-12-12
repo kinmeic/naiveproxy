@@ -79,9 +79,12 @@ declare_args() {
   # for 32-bit architecture.
   ios_stack_profiler_enabled = true
 
-  # Set to true to enable icu4x transliterator
+  # Set to true to enable icu4x transliterator (not built in Cronet).
   enable_rust_translit = false
 }
+
+assert(!enable_rust_translit || !is_cronet_build,
+       "enable_rust_translit is not supported in Cronet builds")
 
 # Mutex priority inheritance is disabled by default due to security
 # vulnerabilities in older versions of Linux kernel and glibc. However,
@@ -212,6 +215,7 @@ source_set("asan_raw_ptr_service") {
       ":tracing_buildflags",
       "//base/allocator/partition_allocator/src/partition_alloc",
       "//build:blink_buildflags",
+      "//build/rust/crubit:annotations",
       "//third_party/abseil-cpp:absl",
       "//third_party/perfetto:libperfetto",
     ]
@@ -425,10 +429,6 @@ component("base") {
     "memory/free_deleter.h",
     "memory/index_pointer.h",
     "memory/memory_pressure_level.h",
-    "memory/memory_pressure_listener.cc",
-    "memory/memory_pressure_listener.h",
-    "memory/memory_pressure_listener_registry.cc",
-    "memory/memory_pressure_listener_registry.h",
     "memory/page_size.h",
     "memory/platform_shared_memory_handle.cc",
     "memory/platform_shared_memory_handle.h",
@@ -605,8 +605,6 @@ component("base") {
     "power_monitor/power_monitor.h",
     "power_monitor/power_monitor_device_source.cc",
     "power_monitor/power_monitor_device_source.h",
-    "power_monitor/power_monitor_features.cc",
-    "power_monitor/power_monitor_features.h",
     "power_monitor/power_monitor_source.cc",
     "power_monitor/power_monitor_source.h",
     "power_monitor/power_observer.h",
@@ -846,6 +844,8 @@ component("base") {
     "task/sequence_manager/work_queue_sets.h",
     "task/sequence_manager/work_tracker.cc",
     "task/sequence_manager/work_tracker.h",
+    "task/sequenced_rust_ffi.cc",
+    "task/sequenced_rust_ffi.h",
     "task/sequenced_task_runner.cc",
     "task/sequenced_task_runner.h",
     "task/sequenced_task_runner_helpers.h",
@@ -1168,6 +1168,7 @@ component("base") {
   assert_no_deps = [ ":native_unwinder_android" ]
 
   public_deps = [
+    "//build/rust/crubit:annotations",
     ":anchor_functions_buildflags",
     ":base_static",
     ":cfi_buildflags",
@@ -1351,8 +1352,6 @@ component("base") {
       "android/jni_array.h",
       "android/jni_bytebuffer.cc",
       "android/jni_bytebuffer.h",
-      "android/jni_registrar.cc",
-      "android/jni_registrar.h",
       "android/jni_string.cc",
       "android/jni_string.h",
       "android/jni_utils.cc",
@@ -1763,6 +1762,8 @@ component("base") {
       "memory/platform_shared_memory_mapper_win.cc",
       "memory/platform_shared_memory_region_win.cc",
       "memory/protected_memory_win.cc",
+      "message_loop/message_pump_for_io_event_win.cc",
+      "message_loop/message_pump_for_io_event_win.h",
       "message_loop/message_pump_win.cc",
       "message_loop/message_pump_win.h",
       "moving_window.h",
@@ -2105,6 +2106,8 @@ component("base") {
       "mac/scoped_mach_msg_destroy.h",
       "mac/scoped_sending_event.h",
       "mac/scoped_sending_event.mm",
+      "mac/workgroup.cc",
+      "mac/workgroup.h",
       "message_loop/message_pump_kqueue.cc",
       "message_loop/message_pump_kqueue.h",
       "power_monitor/battery_level_provider_mac.mm",
@@ -2413,6 +2416,7 @@ component("base") {
     "trace_event/log_message.h",
     "trace_event/malloc_dump_provider.cc",
     "trace_event/malloc_dump_provider.h",
+    "trace_event/malloc_dump_provider_internal.h",
     "trace_event/measured_memory_dump_provider_info.cc",
     "trace_event/measured_memory_dump_provider_info.h",
     "trace_event/memory_allocator_dump.cc",
@@ -2500,6 +2504,20 @@ component("base") {
       "trace_event/java_heap_dump_provider_android.cc",
       "trace_event/java_heap_dump_provider_android.h",
     ]
+  }
+
+  if (is_win) {
+    sources += [ "trace_event/malloc_dump_provider_win.cc" ]
+  } else if (is_apple) {
+    sources += [ "trace_event/malloc_dump_provider_apple.cc" ]
+  } else if (is_fuchsia) {
+    sources += [ "trace_event/malloc_dump_provider_fuchsia.cc" ]
+  } else {
+    sources += [ "trace_event/malloc_dump_provider_mallinfo.cc" ]
+  }
+
+  if (use_partition_alloc) {
+    sources += [ "trace_event/malloc_dump_provider_partition_alloc.cc" ]
   }
 
   if (use_partition_alloc_as_malloc) {

@@ -10,6 +10,7 @@ checkout_glic_e2e_tests = false
 checkout_ios_webkit = false
 checkout_mutter = false
 checkout_openxr = true
+checkout_snap_runtime = false
 checkout_src_internal = false
 checkout_src_internal_infra = false
 checkout_clusterfuzz_data = false

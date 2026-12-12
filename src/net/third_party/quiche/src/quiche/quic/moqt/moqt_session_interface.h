@@ -5,6 +5,7 @@
 #ifndef QUICHE_QUIC_MOQT_MOQT_SESSION_INTERFACE_H_
 #define QUICHE_QUIC_MOQT_MOQT_SESSION_INTERFACE_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -30,28 +31,44 @@
 namespace moqt {
 
 inline constexpr absl::string_view kDraft18 = "moqt-18";
-inline constexpr absl::string_view kDefaultMoqtVersion = kDraft18;
+inline constexpr absl::string_view kDraft22 = "moqt-22";
+inline constexpr absl::string_view kDefaultMoqtVersion = kDraft22;
 inline constexpr absl::string_view kUnrecognizedVersionForTests = "moqt-15";
 
 inline constexpr absl::string_view kImplementationName =
-    "Google QUICHE MOQT draft 18";
+    "Google QUICHE MOQT draft 22";
 struct QUICHE_EXPORT MoqtSessionParameters {
-  // TODO: support multiple versions.
   MoqtSessionParameters() = default;
   explicit MoqtSessionParameters(quic::Perspective perspective)
-      : perspective(perspective), using_webtrans(true) {}
-  explicit MoqtSessionParameters(bool deliver_partial_objects)
-      : deliver_partial_objects(deliver_partial_objects) {}
+      : versions(DefaultVersionsForPerspective(perspective)),
+        perspective(perspective),
+        using_webtrans(true) {}
+  explicit MoqtSessionParameters(size_t max_undelivered_object)
+      : max_undelivered_object(max_undelivered_object) {}
   MoqtSessionParameters(quic::Perspective perspective, std::string path,
                         std::string authority)
-      : perspective(perspective),
+      : versions(DefaultVersionsForPerspective(perspective)),
+        perspective(perspective),
         using_webtrans(false),
         path(std::move(path)),
         authority(std::move(authority)) {}
   bool operator==(const MoqtSessionParameters& other) const = default;
 
-  std::string version = std::string(kDefaultMoqtVersion);
-  bool deliver_partial_objects = false;
+  static std::vector<std::string> DefaultVersionsForPerspective(
+      quic::Perspective perspective) {
+    if (perspective == quic::Perspective::IS_SERVER) {
+      return {std::string(kDraft22), std::string(kDraft18)};
+    }
+    return {std::string(kDefaultMoqtVersion)};
+  }
+
+  std::vector<std::string> versions =
+      DefaultVersionsForPerspective(quic::Perspective::IS_SERVER);
+  // If zero, partial object payloads are always delivered. If non-zero, the
+  // session will buffer objects up to this size before delivering. If an
+  // object is larger than the specified limit, the session will reset the
+  // stream.
+  size_t max_undelivered_object = 64 * 1024 * 1024;  // 64 MB
   quic::Perspective perspective = quic::Perspective::IS_SERVER;
   bool using_webtrans = true;
   std::string path;
@@ -95,7 +112,13 @@ class MoqtSessionInterface {
   virtual bool SubscribeUpdate(const FullTrackName& name,
                                const MessageParameters& parameters,
                                MoqtResponseCallback response_callback) = 0;
-  // Used by the publisher of a PUBLISH message.
+  // Used by the publisher of a subscription. If |parameters| contains an
+  // AUTHORIZATION_TOKEN and it's a PUBLISH, it will send REQUEST_UPDATE. If
+  // |parameters| contains a LOCATION_FILTER or FORWARD, it will send
+  // PUBLISH_STATE_NOTIFY with the parameters plus LARGEST_OBJECT. Returns false
+  // if sending either message fails. |response_callback| will be invoked when
+  // REQUEST_UPDATE receives a response. The callback is ignored if the function
+  // returns false (meaning no REQUEST_UPDATE was sent).
   virtual bool PublishUpdate(const FullTrackName& name,
                              const MessageParameters& parameters,
                              MoqtResponseCallback response_callback) = 0;

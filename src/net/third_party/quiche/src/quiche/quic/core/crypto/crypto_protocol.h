@@ -198,6 +198,8 @@ DEFINE_STATIC_QUIC_TAG(BB2U);  // Exit PROBE_UP on
 DEFINE_STATIC_QUIC_TAG(BB2S);  // Exit STARTUP on
                                // min_bytes_in_flight for two
                                // rounds in a row.
+DEFINE_STATIC_QUIC_TAG(B3NP);  // For BBRv3, disable precautionary
+                               // bandwidth probing.
 DEFINE_STATIC_QUIC_TAG(NTLP);  // No tail loss probe
 DEFINE_STATIC_QUIC_TAG(1TLP);  // 1 tail loss probe
 DEFINE_STATIC_QUIC_TAG(1RTO);  // Send 1 packet upon RTO
@@ -327,6 +329,10 @@ DEFINE_STATIC_QUIC_TAG(NCMR);  // Do not attempt connection
 // Allows disabling defer_send_in_response_to_packets in QuicConnection.
 DEFINE_STATIC_QUIC_TAG(DFER);  // Do not defer sending.
 DEFINE_STATIC_QUIC_TAG(CDFR);  // Defer sending on client.
+DEFINE_STATIC_QUIC_TAG(DAOP);  // Defer sending ACK-only packets on client.
+DEFINE_STATIC_QUIC_TAG(SDAO);  // Defer sending ACK-only packets on server
+                               // while delivering queued packets to a new
+                               // session.
 
 // Pacing options.
 DEFINE_STATIC_QUIC_TAG(NPCO);  // No pacing offload.
@@ -522,6 +528,8 @@ DEFINE_STATIC_QUIC_TAG(CHP2);  // 2-packet padding to CHLO.
 DEFINE_STATIC_QUIC_TAG(BCFR);  // Bundle CRYPTO frames when retransmitting.
 DEFINE_STATIC_QUIC_TAG(SAOW);  // Send ACKs after OnCanWrite.
 DEFINE_STATIC_QUIC_TAG(CPLP);  // Coalesce PING with last packet.
+DEFINE_STATIC_QUIC_TAG(PHSR);  // Prioritize handshake over stream
+                               // retransmissions.
 
 // Stats collection tags
 DEFINE_STATIC_QUIC_TAG(EPID);  // Endpoint identifier.
