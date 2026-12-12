@@ -416,12 +416,14 @@ jobs:
           path: ~/Library/Caches/ccache
           key: ccache-mac-${{ matrix.arch }}-${{ hashFiles('CHROMIUM_VERSION') }}-${{ steps.ccache-timestamp.outputs.CCACHE_TIMESTAMP }}
           restore-keys: ccache-mac-${{ matrix.arch }}-${{ hashFiles('CHROMIUM_VERSION') }}-
-      - run: brew install ninja ccache
+      - run: command -v ninja || brew install ninja
+      - run: brew install ccache
+        continue-on-error: true
       - run: pip install setuptools
       - run: ./get-clang.sh
-      - run: ccache -z
+      - run: if command -v ccache; then ccache -z; fi
       - run: ./build.sh
-      - run: ccache -s && ccache --evict-older-than 1d
+      - run: if command -v ccache; then ccache -s && ccache --evict-older-than 1d; fi
       - run: ../tests/basic.sh out/Release/naive
       - name: Pack naiveproxy assets
         run: |
@@ -468,12 +470,14 @@ jobs:
           path: ~/Library/Caches/ccache
           key: ccache-mac-${{ matrix.arch }}-${{ hashFiles('CHROMIUM_VERSION') }}-${{ steps.ccache-timestamp.outputs.CCACHE_TIMESTAMP }}
           restore-keys: ccache-mac-${{ matrix.arch }}-${{ hashFiles('CHROMIUM_VERSION') }}-
-      - run: brew install ninja ccache
+      - run: command -v ninja || brew install ninja
+      - run: brew install ccache
+        continue-on-error: true
       - run: pip install setuptools
       - run: ./get-clang.sh
-      - run: ccache -z
+      - run: if command -v ccache; then ccache -z; fi
       - run: ./build.sh
-      - run: ccache -s && ccache --evict-older-than 1d
+      - run: if command -v ccache; then ccache -s && ccache --evict-older-than 1d; fi
       - run: ../tests/basic.sh out/Release/naive
       - name: Pack naiveproxy assets
         run: |

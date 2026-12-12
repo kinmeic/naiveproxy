@@ -58,11 +58,6 @@ VirtualDocumentPath::CreateDocument(std::string_view mime_type) const {
   return base::unexpected(base::File::FILE_ERROR_FAILED);
 }
 
-std::optional<std::pair<std::string, bool>> VirtualDocumentPath::CreateOrOpen(
-    std::string_view) const {
-  return std::nullopt;
-}
-
 }  // namespace base::files_internal
 
 DEFINE_JNI(VirtualDocumentPath)
