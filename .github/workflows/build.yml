@@ -272,6 +272,11 @@ jobs:
       - run: ./build.sh
       - run: ccache -s && ccache --evict-older-than 1d
       - run: ./get-android-sys.sh
+      - name: Check startup on baseline Android ARM64
+        if: matrix.abi == 'arm64-v8a'
+        run: |
+          . ./get-sysroot.sh
+          qemu-aarch64 -cpu cortex-a53 -L "out/sysroot-build/android/$WITH_ANDROID_IMG" out/Release/naive --version
       - run: ../tests/basic.sh out/Release/naive
       - name: Gradle cache
         uses: actions/cache@v4

@@ -102,10 +102,11 @@ fi
 
 case "$EXTRA_FLAGS" in
 *target_os=\"android\"*)
+  # Desktop Android assumes ARMv8.2 and RCpc, not guaranteed by arm64-v8a.
   # default_min_sdk_version=24: 26 introduces unnecessary snew symbols
   # is_high_end_android=true: Does not optimize for size, Uses PGO profiles
   flags="$flags"'
-    is_desktop_android=true
+    is_desktop_android=false
     default_min_sdk_version=24
     is_high_end_android=true'
   ;;
